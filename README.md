@@ -20,26 +20,29 @@
 
 <div align="center">
 
-### Expanded Frosted-Glass Player & Fullscreen Mode
-<p>
-  <img src="screenshots/1.png" alt="Expanded Popup Player" width="42%" />
-  &nbsp;&nbsp;
-  <img src="screenshots/6.png" alt="Fullscreen Player" width="54%" />
-</p>
+<img src="screenshots/6.png" alt="Fullscreen Player" width="100%" />
 
-### Mini-Bar & Split VPN Capsule
-<p>
-  <img src="screenshots/4.png" alt="Mini-Bar Media & VPN" />
-  <br />
-  <img src="screenshots/5.png" alt="Mini-Bar Active VPN" />
-</p>
+<br /><br />
 
-### Compact States & VPN Indicators
-<p>
-  <img src="screenshots/2.png" alt="VPN Off" />
-  &nbsp;&nbsp;
-  <img src="screenshots/3.png" alt="VPN On" />
-</p>
+<table>
+  <tr>
+    <td align="center" valign="middle" width="46%">
+      <img src="screenshots/1.png" alt="Expanded Popup Player" width="320" />
+    </td>
+    <td align="center" valign="middle" width="54%">
+      <p><b>Mini-Bar (Idle & Hover Controls)</b></p>
+      <p><img src="screenshots/4.png" alt="Mini-Bar Idle" width="320" /></p>
+      <p><img src="screenshots/5.png" alt="Mini-Bar Hover Controls" width="320" /></p>
+      <br />
+      <p><b>WireGuard / AmneziaWG VPN Capsule</b></p>
+      <p>
+        <img src="screenshots/2.png" alt="VPN Off" height="44" />
+        &nbsp;&nbsp;
+        <img src="screenshots/3.png" alt="VPN On" height="44" />
+      </p>
+    </td>
+  </tr>
+</table>
 
 </div>
 

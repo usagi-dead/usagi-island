@@ -20,26 +20,29 @@
 
 <div align="center">
 
-### Большой плеер с размытием фона и полноэкранный режим
-<p>
-  <img src="screenshots/1.png" alt="Большой плеер" width="42%" />
-  &nbsp;&nbsp;
-  <img src="screenshots/6.png" alt="Полноэкранный плеер" width="54%" />
-</p>
+<img src="screenshots/6.png" alt="Полноэкранный плеер" width="100%" />
 
-### Мини-плеер и отдельная капсула VPN
-<p>
-  <img src="screenshots/4.png" alt="Мини-плеер и VPN" />
-  <br />
-  <img src="screenshots/5.png" alt="Активный VPN" />
-</p>
+<br /><br />
 
-### Компактные состояния и индикаторы VPN
-<p>
-  <img src="screenshots/2.png" alt="VPN выключен" />
-  &nbsp;&nbsp;
-  <img src="screenshots/3.png" alt="VPN включён" />
-</p>
+<table>
+  <tr>
+    <td align="center" valign="middle" width="46%">
+      <img src="screenshots/1.png" alt="Большой плеер" width="320" />
+    </td>
+    <td align="center" valign="middle" width="54%">
+      <p><b>Мини-плеер (обычный вид и при наведении)</b></p>
+      <p><img src="screenshots/4.png" alt="Мини-плеер" width="320" /></p>
+      <p><img src="screenshots/5.png" alt="Мини-плеер при наведении" width="320" /></p>
+      <br />
+      <p><b>Капсула WireGuard / AmneziaWG VPN</b></p>
+      <p>
+        <img src="screenshots/2.png" alt="VPN выключен" height="44" />
+        &nbsp;&nbsp;
+        <img src="screenshots/3.png" alt="VPN включён" height="44" />
+      </p>
+    </td>
+  </tr>
+</table>
 
 </div>
 
