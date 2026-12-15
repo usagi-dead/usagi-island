@@ -1,0 +1,691 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionMode {
+    Anchor,
+    Free,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorEdge {
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    TopLeft,
+    TopCenter,
+    TopRight,
+}
+
+impl AnchorEdge {
+    pub const ALL: [AnchorEdge; 6] = [
+        AnchorEdge::BottomLeft,
+        AnchorEdge::BottomCenter,
+        AnchorEdge::BottomRight,
+        AnchorEdge::TopLeft,
+        AnchorEdge::TopCenter,
+        AnchorEdge::TopRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AnchorEdge::BottomLeft => "Снизу слева",
+            AnchorEdge::BottomCenter => "Снизу центр",
+            AnchorEdge::BottomRight => "Снизу справа",
+            AnchorEdge::TopLeft => "Сверху слева",
+            AnchorEdge::TopCenter => "Сверху центр",
+            AnchorEdge::TopRight => "Сверху справа",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualStyle {
+    WindhawkClassic,
+    #[serde(alias = "hover_minimal", alias = "transparent_borderless")]
+    MacOsDynamic,
+    #[serde(alias = "fluent_acrylic", alias = "minimal_dark")]
+    RustyDock,
+    ImmersiveGlow,
+    #[serde(alias = "liquid_glass")]
+    LiquidPill,
+    #[serde(alias = "cyber_neon")]
+    VinylCard,
+}
+
+impl VisualStyle {
+    pub const ALL: [VisualStyle; 6] = [
+        VisualStyle::WindhawkClassic,
+        VisualStyle::MacOsDynamic,
+        VisualStyle::RustyDock,
+        VisualStyle::ImmersiveGlow,
+        VisualStyle::LiquidPill,
+        VisualStyle::VinylCard,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VisualStyle::WindhawkClassic => "Windhawk Classic",
+            VisualStyle::MacOsDynamic => "macOS Dynamic",
+            VisualStyle::RustyDock => "RustyFiles Dock",
+            VisualStyle::ImmersiveGlow => "Immersive Glow",
+            VisualStyle::LiquidPill => "Liquid Glass",
+            VisualStyle::VinylCard => "Spinning Vinyl",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CapsuleLayout {
+    Split,
+    Unified,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VpnBadgeStyle {
+    FullBadge,
+    IconText,
+    TextOnly,
+    IconOnly,
+}
+
+impl VpnBadgeStyle {
+    pub const ALL: [VpnBadgeStyle; 4] = [
+        VpnBadgeStyle::FullBadge,
+        VpnBadgeStyle::IconText,
+        VpnBadgeStyle::TextOnly,
+        VpnBadgeStyle::IconOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VpnBadgeStyle::FullBadge => "Щит + Текст + ●",
+            VpnBadgeStyle::IconText => "Щит + Текст",
+            VpnBadgeStyle::TextOnly => "Только текст",
+            VpnBadgeStyle::IconOnly => "Только щит",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupPlacement {
+    NearIsland,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    TopLeft,
+    TopCenter,
+    TopRight,
+}
+
+impl PopupPlacement {
+    pub const ALL: [PopupPlacement; 7] = [
+        PopupPlacement::NearIsland,
+        PopupPlacement::BottomLeft,
+        PopupPlacement::BottomCenter,
+        PopupPlacement::BottomRight,
+        PopupPlacement::TopLeft,
+        PopupPlacement::TopCenter,
+        PopupPlacement::TopRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PopupPlacement::NearIsland => "Над плеером",
+            PopupPlacement::BottomLeft => "Снизу слева",
+            PopupPlacement::BottomCenter => "Снизу центр",
+            PopupPlacement::BottomRight => "Снизу справа",
+            PopupPlacement::TopLeft => "Сверху слева",
+            PopupPlacement::TopCenter => "Сверху центр",
+            PopupPlacement::TopRight => "Сверху справа",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupAnimDir {
+    Auto,
+    FromBottom,
+    FromTop,
+    FromLeft,
+    FromRight,
+    ScaleOnly,
+}
+
+impl PopupAnimDir {
+    pub const ALL: [PopupAnimDir; 6] = [
+        PopupAnimDir::Auto,
+        PopupAnimDir::FromBottom,
+        PopupAnimDir::FromTop,
+        PopupAnimDir::FromLeft,
+        PopupAnimDir::FromRight,
+        PopupAnimDir::ScaleOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PopupAnimDir::Auto => "Авто",
+            PopupAnimDir::FromBottom => "Снизу",
+            PopupAnimDir::FromTop => "Сверху",
+            PopupAnimDir::FromLeft => "Слева",
+            PopupAnimDir::FromRight => "Справа",
+            PopupAnimDir::ScaleOnly => "Только зум",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupLayout {
+    WindhawkCard,
+    AppleCentered,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationProfile {
+    MacOsSpring,
+    FluidSmooth,
+    Snappy,
+    Off,
+}
+
+impl AnimationProfile {
+    pub const ALL: [AnimationProfile; 4] = [
+        AnimationProfile::MacOsSpring,
+        AnimationProfile::FluidSmooth,
+        AnimationProfile::Snappy,
+        AnimationProfile::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AnimationProfile::MacOsSpring => "macOS Spring",
+            AnimationProfile::FluidSmooth => "Fluid Smooth",
+            AnimationProfile::Snappy => "Snappy",
+            AnimationProfile::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualizerMode {
+    Bars,
+    Mirrored,
+    Wave,
+    Off,
+}
+
+impl VisualizerMode {
+    pub const ALL: [VisualizerMode; 4] = [
+        VisualizerMode::Bars,
+        VisualizerMode::Mirrored,
+        VisualizerMode::Wave,
+        VisualizerMode::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VisualizerMode::Bars => "Столбики",
+            VisualizerMode::Mirrored => "Зеркальный",
+            VisualizerMode::Wave => "Гладкая волна",
+            VisualizerMode::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarVisPlacement {
+    InlineRight,
+    BehindText,
+    FullCapsule,
+    InsideCover,
+    AroundCover,
+    Off,
+}
+
+impl TaskbarVisPlacement {
+    pub const ALL: [TaskbarVisPlacement; 6] = [
+        TaskbarVisPlacement::InlineRight,
+        TaskbarVisPlacement::BehindText,
+        TaskbarVisPlacement::FullCapsule,
+        TaskbarVisPlacement::InsideCover,
+        TaskbarVisPlacement::AroundCover,
+        TaskbarVisPlacement::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TaskbarVisPlacement::InlineRight => "Справа",
+            TaskbarVisPlacement::BehindText => "За текстом",
+            TaskbarVisPlacement::FullCapsule => "За карточкой",
+            TaskbarVisPlacement::InsideCover => "Внутри фото",
+            TaskbarVisPlacement::AroundCover => "Вокруг фото",
+            TaskbarVisPlacement::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisDirection {
+    LeftToRight,
+    CenterOut,
+    RightToLeft,
+}
+
+impl VisDirection {
+    pub const ALL: [VisDirection; 3] = [
+        VisDirection::LeftToRight,
+        VisDirection::CenterOut,
+        VisDirection::RightToLeft,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VisDirection::LeftToRight => "Слева → направо",
+            VisDirection::CenterOut => "От центра",
+            VisDirection::RightToLeft => "Справа → налево",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupVisPlacement {
+    InsideCover,
+    AroundCover,
+    InsideFluentCard,
+    BelowCover,
+    FullCard,
+    Off,
+}
+
+impl PopupVisPlacement {
+    pub const ALL: [PopupVisPlacement; 6] = [
+        PopupVisPlacement::InsideCover,
+        PopupVisPlacement::AroundCover,
+        PopupVisPlacement::InsideFluentCard,
+        PopupVisPlacement::BelowCover,
+        PopupVisPlacement::FullCard,
+        PopupVisPlacement::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PopupVisPlacement::InsideCover => "Внутри фото",
+            PopupVisPlacement::AroundCover => "За фото (Аура)",
+            PopupVisPlacement::InsideFluentCard => "В Fluent-карточке",
+            PopupVisPlacement::BelowCover => "Под фото",
+            PopupVisPlacement::FullCard => "За всей карточкой",
+            PopupVisPlacement::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FullscreenLayout {
+    Centered,
+    SplitWide,
+    Minimal,
+}
+
+impl FullscreenLayout {
+    pub const ALL: [FullscreenLayout; 3] = [
+        FullscreenLayout::Centered,
+        FullscreenLayout::SplitWide,
+        FullscreenLayout::Minimal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FullscreenLayout::Centered => "По центру",
+            FullscreenLayout::SplitWide => "Широкий (Split)",
+            FullscreenLayout::Minimal => "Минимализм",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FsVisPlacement {
+    BelowInfo,
+    AroundCover,
+    ScreenBottom,
+    Off,
+}
+
+impl FsVisPlacement {
+    pub const ALL: [FsVisPlacement; 4] = [
+        FsVisPlacement::BelowInfo,
+        FsVisPlacement::AroundCover,
+        FsVisPlacement::ScreenBottom,
+        FsVisPlacement::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FsVisPlacement::BelowInfo => "Под текстом",
+            FsVisPlacement::AroundCover => "Вокруг фото",
+            FsVisPlacement::ScreenBottom => "По низу экрана",
+            FsVisPlacement::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// Monitor & Positioning
+    pub monitor_index: usize,
+    pub position_mode: PositionMode,
+    pub anchor: AnchorEdge,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub free_x: i32,
+    pub free_y: i32,
+    pub force_topmost: bool,
+    pub hide_in_fullscreen: bool,
+
+    /// Capsule Style & Geometry
+    pub style: VisualStyle,
+    pub popup_layout: PopupLayout,
+    pub capsule_layout: CapsuleLayout,
+    pub vpn_badge_style: VpnBadgeStyle,
+    pub capsule_gap: i32,
+    pub swap_order: bool,
+    pub width: i32,
+    pub height: i32,
+    pub corner_radius: f32,
+    pub opacity: f32,
+    pub show_border: bool,
+    pub border_opacity: f32,
+    pub cover_glow_strength: f32,
+    pub show_progress_bar: bool,
+    pub progress_glow: bool,
+    pub dynamic_cover_tint: bool,
+    pub marquee_titles: bool,
+    pub light_theme: bool,
+    pub popup_blur: bool,
+    pub popup_border: bool,
+    pub autostart: bool,
+    pub auto_check_updates: bool,
+    pub update_repo: String,
+    pub popup_placement: PopupPlacement,
+    pub popup_anim_dir: PopupAnimDir,
+    pub popup_show_volume: bool,
+    pub cover_click_play_pause: bool,
+    pub wheel_switch_track: bool,
+    pub hide_when_no_media: bool,
+    pub fs_blur: bool,
+
+    /// Controls & Animations (macOS Physics)
+    pub hover_controls: bool,
+    pub anim_profile: AnimationProfile,
+    pub anim_speed: f32,
+    pub anim_bounce: f32,
+    pub hover_expand: bool,
+
+    /// Modules & Visualizer
+    pub enable_media: bool,
+    pub popup_fluent_card: bool,
+    pub visualizer_mode: VisualizerMode,
+    pub vis_direction: VisDirection,
+    pub taskbar_vis_placement: TaskbarVisPlacement,
+    pub popup_vis_placement: PopupVisPlacement,
+    pub popup_vis_padding: f32,
+    pub vis_opacity: f32,
+    pub vis_sensitivity: f32,
+    pub vis_smoothing: f32,
+    pub vis_low_freq: f32,
+    pub vis_high_freq: f32,
+    pub enable_vpn: bool,
+    pub vpn_green_bg: bool,
+
+    /// Fullscreen Player Customization
+    pub fs_layout: FullscreenLayout,
+    pub fs_cover_size: i32,
+    pub fs_vis_mode: VisualizerMode,
+    pub fs_vis_placement: FsVisPlacement,
+    pub fs_bass_pulse: f32,
+
+    /// Global Hotkeys
+    pub enable_hotkeys: bool,
+    pub hk_play_pause: String,
+    pub hk_next: String,
+    pub hk_prev: String,
+    pub hk_fullscreen: String,
+
+    /// VPN
+    pub vpn_exe_path: String,
+    pub vpn_conf_path: String,
+    pub vpn_tunnel_name: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            monitor_index: 1,
+            position_mode: PositionMode::Anchor,
+            anchor: AnchorEdge::BottomLeft,
+            offset_x: 58,
+            offset_y: 5,
+            free_x: 64,
+            free_y: 1020,
+            force_topmost: true,
+            hide_in_fullscreen: true,
+
+            style: VisualStyle::RustyDock,
+            popup_layout: PopupLayout::WindhawkCard,
+            capsule_layout: CapsuleLayout::Split,
+            vpn_badge_style: VpnBadgeStyle::FullBadge,
+            capsule_gap: 8,
+            swap_order: false,
+            width: 312,
+            height: 43,
+            corner_radius: 12.0,
+            opacity: 0.93,
+            show_border: true,
+            border_opacity: 0.10,
+            cover_glow_strength: 0.28,
+            show_progress_bar: true,
+            progress_glow: true,
+            dynamic_cover_tint: true,
+            marquee_titles: true,
+            light_theme: false,
+            popup_blur: true,
+            popup_border: true,
+            autostart: true,
+            auto_check_updates: true,
+            update_repo: "usagi-dead/usagi-island".to_string(),
+            popup_placement: PopupPlacement::NearIsland,
+            popup_anim_dir: PopupAnimDir::Auto,
+            popup_show_volume: true,
+            cover_click_play_pause: false,
+            wheel_switch_track: true,
+            hide_when_no_media: false,
+            fs_blur: true,
+
+            hover_controls: false,
+            anim_profile: AnimationProfile::MacOsSpring,
+            anim_speed: 1.0,
+            anim_bounce: 1.05,
+            hover_expand: true,
+
+            enable_media: true,
+            popup_fluent_card: true,
+            visualizer_mode: VisualizerMode::Wave,
+            vis_direction: VisDirection::LeftToRight,
+            taskbar_vis_placement: TaskbarVisPlacement::InlineRight,
+            popup_vis_placement: PopupVisPlacement::InsideFluentCard,
+            popup_vis_padding: 0.0,
+            vis_opacity: 0.85,
+            vis_sensitivity: 1.15,
+            vis_smoothing: 0.75,
+            vis_low_freq: 0.02,
+            vis_high_freq: 0.65,
+            enable_vpn: true,
+            vpn_green_bg: true,
+
+            fs_layout: FullscreenLayout::Centered,
+            fs_cover_size: 310,
+            fs_vis_mode: VisualizerMode::Wave,
+            fs_vis_placement: FsVisPlacement::BelowInfo,
+            fs_bass_pulse: 0.85,
+
+            enable_hotkeys: true,
+            hk_play_pause: "Ctrl+Alt+Space".to_string(),
+            hk_next: "Ctrl+Alt+Right".to_string(),
+            hk_prev: "Ctrl+Alt+Left".to_string(),
+            hk_fullscreen: "Ctrl+Alt+F".to_string(),
+
+            vpn_exe_path: r"C:\Program Files\WireGuard\wireguard.exe".to_string(),
+            vpn_conf_path: String::new(),
+            vpn_tunnel_name: String::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn split_vpn_width(&self) -> i32 {
+        if !self.enable_vpn || self.capsule_layout != CapsuleLayout::Split {
+            return 0;
+        }
+        match self.vpn_badge_style {
+            VpnBadgeStyle::FullBadge => 100,
+            VpnBadgeStyle::IconText => 88,
+            VpnBadgeStyle::TextOnly => 70,
+            VpnBadgeStyle::IconOnly => self.height.max(38),
+        }
+    }
+
+    pub fn total_window_dip_width(&self) -> i32 {
+        let media_w = if self.enable_media { self.width } else { 0 };
+        let vpn_w = self.split_vpn_width();
+        let gap = if media_w > 0 && vpn_w > 0 {
+            self.capsule_gap
+        } else {
+            0
+        };
+        (media_w + gap + vpn_w).max(48) + 12
+    }
+
+    pub fn total_window_dip_height(&self) -> i32 {
+        self.height + 8
+    }
+
+    pub fn apply_preset(&mut self, style: VisualStyle) {
+        self.style = style;
+        match style {
+            VisualStyle::WindhawkClassic => {
+                self.popup_layout = PopupLayout::WindhawkCard;
+                self.capsule_layout = CapsuleLayout::Split;
+                self.vpn_badge_style = VpnBadgeStyle::FullBadge;
+                self.height = 42;
+                self.width = 316;
+                self.corner_radius = 12.0;
+                self.opacity = 0.95;
+                self.show_border = true;
+                self.border_opacity = 0.12;
+                self.cover_glow_strength = 0.20;
+                self.show_progress_bar = false;
+                self.hover_controls = false;
+            }
+            VisualStyle::MacOsDynamic => {
+                self.popup_layout = PopupLayout::AppleCentered;
+                self.height = 40;
+                self.width = 276;
+                self.corner_radius = 20.0;
+                self.opacity = 0.96;
+                self.show_border = true;
+                self.border_opacity = 0.14;
+                self.cover_glow_strength = 0.28;
+                self.show_progress_bar = false;
+                self.hover_controls = true;
+                self.hover_expand = true;
+                self.anim_profile = AnimationProfile::MacOsSpring;
+            }
+            VisualStyle::RustyDock => {
+                self.height = 42;
+                self.width = 312;
+                self.corner_radius = 12.0;
+                self.opacity = 0.93;
+                self.show_border = true;
+                self.border_opacity = 0.10;
+                self.cover_glow_strength = 0.28;
+                self.show_progress_bar = true;
+            }
+            VisualStyle::ImmersiveGlow => {
+                self.popup_layout = PopupLayout::AppleCentered;
+                self.height = 44;
+                self.width = 328;
+                self.corner_radius = 14.0;
+                self.opacity = 0.95;
+                self.show_border = true;
+                self.border_opacity = 0.18;
+                self.cover_glow_strength = 0.78;
+                self.show_progress_bar = true;
+            }
+            VisualStyle::LiquidPill => {
+                self.height = 44;
+                self.width = 324;
+                self.corner_radius = 22.0;
+                self.opacity = 0.88;
+                self.show_border = true;
+                self.border_opacity = 0.24;
+                self.cover_glow_strength = 0.42;
+                self.show_progress_bar = false;
+            }
+            VisualStyle::VinylCard => {
+                self.height = 44;
+                self.width = 320;
+                self.corner_radius = 22.0;
+                self.opacity = 0.94;
+                self.show_border = true;
+                self.border_opacity = 0.14;
+                self.cover_glow_strength = 0.36;
+                self.show_progress_bar = true;
+            }
+        }
+    }
+
+    pub fn config_path() -> PathBuf {
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."));
+        base.join("UsagiIsland").join("config.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
+                return cfg;
+            }
+        }
+        let cfg = Self::default();
+        let _ = cfg.save();
+        cfg
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        fs::write(path, json)
+    }
+}

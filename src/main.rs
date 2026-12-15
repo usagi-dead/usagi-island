@@ -1,0 +1,2457 @@
+#![windows_subsystem = "windows"]
+
+mod anim;
+mod config;
+mod hd_cover;
+mod hotkeys;
+mod icons;
+mod media;
+mod menu_window;
+mod player_bridge;
+mod player_window;
+mod render;
+mod settings_window;
+mod updater;
+mod visualizer;
+mod volume;
+mod vpn;
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+use std::mem::size_of;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE,
+    NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
+    GetCursorPos, GetMessageW, GetWindow, GetWindowRect, IsWindowVisible, LoadCursorW, LoadIconW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, GW_HWNDPREV,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
+    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
+    SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WINDOWPOS, WM_ACTIVATE,
+    WM_APP, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use anim::FrameClock;
+use config::{AnchorEdge, AnimationProfile, AppConfig, PopupPlacement, PositionMode, VisualStyle};
+use hotkeys::{
+    apply_hotkeys, format_vk_combo, unregister_all, HK_ID_FULLSCREEN, HK_ID_NEXT,
+    HK_ID_PLAY_PAUSE, HK_ID_PREV,
+};
+use media::{MediaCommand, MediaController};
+use menu_window::{ContextMenuRenderer, MenuAction, MENU_DIP_H, MENU_DIP_W};
+use player_window::{
+    popup_dip_height, ExpandedPlayerRenderer, PlayerHit, PlayerMode, POPUP_WIN_DIP_H,
+    POPUP_WIN_DIP_W,
+};
+use render::{HitZone, IslandRenderer};
+use settings_window::{
+    apply_slider_ratio, HotkeySlot, SettingsStudioRenderer, SliderId, StudioControl, STUDIO_DIP_H,
+    STUDIO_DIP_W,
+};
+use visualizer::AudioVisualizer;
+
+const WM_TRAY: u32 = WM_APP + 10;
+const WM_SYNC_ISLAND_POS: u32 = WM_APP + 20;
+const WM_OPEN_STUDIO_ASYNC: u32 = WM_APP + 21;
+const WM_SET_PLAYER_ASYNC: u32 = WM_APP + 22;
+const WM_OPEN_MENU_ASYNC: u32 = WM_APP + 23;
+
+const TIMER_RENDER: usize = 1;
+const TIMER_TOPMOST: usize = 2;
+const TIMER_SLOW: usize = 3;
+
+const CMD_OPEN_STUDIO: usize = 1000;
+const CMD_EXIT: usize = 1001;
+const CMD_OPEN_CONFIG: usize = 1002;
+const CMD_RELOAD_CONFIG: usize = 1003;
+const CMD_OPEN_POPUP: usize = 1007;
+const CMD_OPEN_FULLSCREEN: usize = 1008;
+const CMD_ANCHOR_BASE: usize = 1100;
+const CMD_STYLE_BASE: usize = 1200;
+const CMD_MON_BASE: usize = 2000;
+
+/// Lock-free flags read inside `WM_WINDOWPOSCHANGING` so synchronous Win32 callbacks never touch `RefCell`
+static FORCE_TOPMOST_FLAG: AtomicBool = AtomicBool::new(true);
+static HIDDEN_BY_FS_FLAG: AtomicBool = AtomicBool::new(false);
+
+struct AppState {
+    hwnd_island: HWND,
+    hwnd_player: HWND,
+    hwnd_studio: HWND,
+    hwnd_menu: HWND,
+    clock: FrameClock,
+    cfg: AppConfig,
+    media: MediaController,
+    updater: updater::UpdaterState,
+    vis: AudioVisualizer,
+    renderer: IslandRenderer,
+    player_renderer: ExpandedPlayerRenderer,
+    studio_renderer: SettingsStudioRenderer,
+    menu_renderer: ContextMenuRenderer,
+
+    vpn_connected: bool,
+    island_hover: HitZone,
+    island_mouse_inside: bool,
+    dragging_island: bool,
+    drag_moved: bool,
+    drag_start_cursor: POINT,
+    drag_start_win: POINT,
+    hidden_by_fs: bool,
+
+    player_mode: PlayerMode,
+    player_opens_from_bottom: bool,
+    player_hover: PlayerHit,
+    player_scrubbing: bool,
+    player_scrub_ratio: Option<f64>,
+    player_vol_dragging: bool,
+    last_wheel_time: std::time::Instant,
+    suppress_popup_close_until: Option<std::time::Instant>,
+    hidden_by_no_media: bool,
+
+    studio_visible: bool,
+    studio_hover: Option<(f32, f32)>,
+    studio_dragging_win: bool,
+    studio_drag_start_cursor: POINT,
+    studio_drag_start_win: POINT,
+    studio_active_slider: Option<(SliderId, D2D_RECT_F)>,
+    studio_recording_hk: Option<HotkeySlot>,
+
+    menu_visible: bool,
+    menu_hover: Option<(f32, f32)>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+fn mode_to_wparam(mode: PlayerMode) -> WPARAM {
+    WPARAM(match mode {
+        PlayerMode::Hidden => 0,
+        PlayerMode::Popup => 1,
+        PlayerMode::Fullscreen => 2,
+    })
+}
+
+fn wparam_to_mode(w: WPARAM) -> PlayerMode {
+    match w.0 {
+        1 => PlayerMode::Popup,
+        2 => PlayerMode::Fullscreen,
+        _ => PlayerMode::Hidden,
+    }
+}
+
+fn post_sync_island(hwnd_island: HWND) {
+    unsafe {
+        let _ = PostMessageW(hwnd_island, WM_SYNC_ISLAND_POS, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn post_open_studio(hwnd_island: HWND) {
+    unsafe {
+        let _ = PostMessageW(hwnd_island, WM_OPEN_STUDIO_ASYNC, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn post_player_mode(hwnd_island: HWND, mode: PlayerMode) {
+    unsafe {
+        let _ = PostMessageW(
+            hwnd_island,
+            WM_SET_PLAYER_ASYNC,
+            mode_to_wparam(mode),
+            LPARAM(0),
+        );
+    }
+}
+
+fn post_open_menu(hwnd_island: HWND) {
+    unsafe {
+        let _ = PostMessageW(hwnd_island, WM_OPEN_MENU_ASYNC, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn execute_open_menu() {
+    let target = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let app = borrow.as_mut()?;
+        let mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+        let scale = dpi_scale(app.hwnd_island);
+        let pw = ((MENU_DIP_W as f32) * scale).round() as i32;
+        let ph = ((MENU_DIP_H as f32) * scale).round() as i32;
+
+        let mut pt = POINT::default();
+        let mut ir = RECT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            let _ = GetWindowRect(app.hwnd_island, &mut ir);
+        }
+        let x = pt.x.clamp(mon.left + 6, (mon.right - pw - 6).max(mon.left + 6));
+        let anchor_top = if pt.y >= ir.top && pt.y <= ir.bottom {
+            ir.top
+        } else {
+            pt.y
+        };
+        let y = if anchor_top - ph - 8 >= mon.top {
+            anchor_top - ph - 8
+        } else {
+            (ir.bottom + 8).min(mon.bottom - ph - 6)
+        };
+        app.menu_visible = true;
+        app.menu_hover = None;
+        Some((app.hwnd_menu, x, y, pw, ph))
+    });
+    if let Some((h_menu, x, y, pw, ph)) = target {
+        // Hide popup if open so the context menu is always cleanly on top!
+        APP.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(app) = b.as_mut() {
+                    if app.player_mode == PlayerMode::Popup {
+                        app.player_mode = PlayerMode::Hidden;
+                        unsafe {
+                            let _ = ShowWindow(app.hwnd_player, SW_HIDE);
+                        }
+                    }
+                }
+            }
+        });
+        apply_popup_blur(h_menu, true, true);
+        unsafe {
+            let _ = SetWindowPos(
+                h_menu,
+                HWND_TOPMOST,
+                x,
+                y,
+                pw,
+                ph,
+                SET_WINDOW_POS_FLAGS(0),
+            );
+            let _ = ShowWindow(h_menu, SW_SHOW);
+            let _ = SetForegroundWindow(h_menu);
+        }
+    }
+}
+
+fn execute_close_menu() {
+    let h_opt = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let app = borrow.as_mut()?;
+        app.menu_visible = false;
+        app.menu_hover = None;
+        Some(app.hwnd_menu)
+    });
+    if let Some(h) = h_opt {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut AccentPolicy,
+    cb_data: usize,
+}
+
+fn apply_autostart_registry(enable: bool) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if enable {
+        if let Ok(exe) = std::env::current_exe() {
+            let val = format!("\"{}\"", exe.to_string_lossy());
+            let _ = Command::new("reg")
+                .args(["add", key, "/v", "UsagiIsland", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    } else {
+        let _ = Command::new("reg")
+            .args(["delete", key, "/v", "UsagiIsland", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
+fn apply_popup_blur(hwnd: HWND, enable: bool, round_corners: bool) {
+    unsafe {
+        let pref = if enable && round_corners {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_DONOTROUND
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const _,
+            size_of::<u32>() as u32,
+        );
+        if let Ok(user32) = LoadLibraryW(w!("user32.dll")) {
+            if let Some(proc) =
+                GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute"))
+            {
+                let func: extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL =
+                    std::mem::transmute(proc);
+                let mut policy = AccentPolicy {
+                    accent_state: if enable { 4 } else { 0 }, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                    accent_flags: 2,
+                    gradient_color: if enable { 0x0112141A } else { 0 },
+                    animation_id: 0,
+                };
+                let mut data = WindowCompositionAttribData {
+                    attrib: 19,
+                    pv_data: &mut policy,
+                    cb_data: size_of::<AccentPolicy>(),
+                };
+                let _ = func(hwnd, &mut data);
+            }
+        }
+    }
+}
+
+fn set_pointer_cursor(pointer: bool) {
+    unsafe {
+        let id = if pointer { IDC_HAND } else { IDC_ARROW };
+        if let Ok(cur) = LoadCursorW(None, id) {
+            let _ = SetCursor(cur);
+        }
+    }
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        1.0
+    } else {
+        (dpi as f32) / 96.0
+    }
+}
+
+fn enumerate_monitors() -> Vec<RECT> {
+    let mut list: Vec<RECT> = Vec::new();
+    unsafe extern "system" fn enum_proc(
+        hmon: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let vec = &mut *(lparam.0 as *mut Vec<RECT>);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            vec.push(mi.rcMonitor);
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(enum_proc),
+            LPARAM(&mut list as *mut _ as isize),
+        );
+    }
+    list
+}
+
+fn target_monitor_rect(cfg: &AppConfig, fallback_hwnd: HWND) -> RECT {
+    let mons = enumerate_monitors();
+    if cfg.position_mode == PositionMode::Anchor {
+        if let Some(&rc) = mons.get(cfg.monitor_index.saturating_sub(1)) {
+            return rc;
+        }
+    }
+    unsafe {
+        let hmon = MonitorFromWindow(fallback_hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return mi.rcMonitor;
+        }
+    }
+    mons.first().copied().unwrap_or(RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    })
+}
+
+fn compute_island_rect(hwnd: HWND, cfg: &AppConfig) -> (i32, i32, i32, i32) {
+    let scale = dpi_scale(hwnd);
+    let pw = ((cfg.total_window_dip_width() as f32) * scale).round() as i32;
+    let ph = ((cfg.total_window_dip_height() as f32) * scale).round() as i32;
+    let pad_x = (6.0 * scale).round() as i32;
+    let pad_y = (4.0 * scale).round() as i32;
+    let ox = ((cfg.offset_x as f32) * scale).round() as i32;
+    let oy = ((cfg.offset_y as f32) * scale).round() as i32;
+
+    let (x, y) = match cfg.position_mode {
+        PositionMode::Free => (cfg.free_x, cfg.free_y),
+        PositionMode::Anchor => {
+            let mon = target_monitor_rect(cfg, hwnd);
+            let mw = mon.right - mon.left;
+            let x = match cfg.anchor {
+                AnchorEdge::BottomLeft | AnchorEdge::TopLeft => mon.left + ox - pad_x,
+                AnchorEdge::BottomCenter | AnchorEdge::TopCenter => mon.left + (mw - pw) / 2 + ox,
+                AnchorEdge::BottomRight | AnchorEdge::TopRight => mon.right - pw - ox + pad_x,
+            };
+            let y = match cfg.anchor {
+                AnchorEdge::TopLeft | AnchorEdge::TopCenter | AnchorEdge::TopRight => {
+                    mon.top + oy - pad_y
+                }
+                AnchorEdge::BottomLeft | AnchorEdge::BottomCenter | AnchorEdge::BottomRight => {
+                    mon.bottom - ph - oy + pad_y
+                }
+            };
+            (x, y)
+        }
+    };
+    (x, y, pw, ph)
+}
+
+/// Checks if any *visible* external window jumped above `hwnd_island` in Z-order (e.g. RustyFiles dock)
+/// and raises our windows back to the top without ever holding a `RefCell` borrow during `SetWindowPos`.
+fn enforce_topmost_above_dock_safe() {
+    let snap = APP.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return None;
+        };
+        let app = borrow.as_ref()?;
+        if !app.cfg.force_topmost || app.hidden_by_fs {
+            return None;
+        }
+        Some((
+            app.hwnd_island,
+            app.hwnd_player,
+            app.hwnd_studio,
+            app.player_mode != PlayerMode::Hidden,
+            app.studio_visible,
+        ))
+    });
+
+    let Some((h_island, h_player, h_studio, player_vis, studio_vis)) = snap else {
+        return;
+    };
+
+    unsafe {
+        let mut cur = GetWindow(h_island, GW_HWNDPREV).unwrap_or_default();
+        let mut covered_by_visible_external = false;
+        let mut steps = 0;
+        while !cur.is_invalid() && steps < 48 {
+            if cur != h_player && cur != h_studio && IsWindowVisible(cur).as_bool() {
+                covered_by_visible_external = true;
+                break;
+            }
+            cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+            steps += 1;
+        }
+
+        if covered_by_visible_external {
+            let _ = SetWindowPos(
+                h_island,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            if player_vis {
+                let _ = SetWindowPos(
+                    h_player,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            if studio_vis {
+                let _ = SetWindowPos(
+                    h_studio,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+fn execute_sync_island() {
+    let target = APP.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return None;
+        };
+        let app = borrow.as_ref()?;
+        FORCE_TOPMOST_FLAG.store(app.cfg.force_topmost, Ordering::Relaxed);
+        let (x, y, pw, ph) = compute_island_rect(app.hwnd_island, &app.cfg);
+        Some((app.hwnd_island, x, y, pw, ph))
+    });
+    if let Some((hwnd, x, y, pw, ph)) = target {
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, pw, ph, SWP_NOACTIVATE);
+        }
+    }
+}
+
+fn execute_open_studio() {
+    let target = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let app = borrow.as_mut()?;
+        let mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+        let scale = dpi_scale(app.hwnd_island);
+        let pw = ((STUDIO_DIP_W as f32) * scale).round() as i32;
+        let ph = ((STUDIO_DIP_H as f32) * scale).round() as i32;
+        let x = mon.left + ((mon.right - mon.left) - pw) / 2;
+        let y = mon.top + ((mon.bottom - mon.top) - ph) / 2;
+        app.studio_visible = true;
+        app.studio_recording_hk = None;
+        Some((app.hwnd_studio, x, y, pw, ph))
+    });
+    if let Some((h_studio, x, y, pw, ph)) = target {
+        unsafe {
+            let _ = SetWindowPos(
+                h_studio,
+                HWND_TOPMOST,
+                x,
+                y,
+                pw,
+                ph,
+                SET_WINDOW_POS_FLAGS(0),
+            );
+            let _ = ShowWindow(h_studio, SW_SHOW);
+            let _ = SetForegroundWindow(h_studio);
+        }
+    }
+}
+
+fn execute_close_studio() {
+    let h_opt = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let app = borrow.as_mut()?;
+        app.studio_visible = false;
+        app.studio_recording_hk = None;
+        app.studio_active_slider = None;
+        let _ = app.cfg.save();
+        Some(app.hwnd_studio)
+    });
+    if let Some(h_studio) = h_opt {
+        unsafe {
+            let _ = ShowWindow(h_studio, SW_HIDE);
+        }
+    }
+}
+
+fn execute_set_player_mode(mode: PlayerMode) {
+    enum WinAction {
+        None,
+        Hide(HWND),
+        Show(HWND, i32, i32, i32, i32),
+    }
+
+    let action = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return WinAction::None;
+        };
+        let Some(app) = borrow.as_mut() else {
+            return WinAction::None;
+        };
+
+        if mode == PlayerMode::Hidden {
+            if app.player_mode == PlayerMode::Hidden {
+                return WinAction::None;
+            }
+            if app.cfg.anim_profile == AnimationProfile::Off
+                || app.player_mode == PlayerMode::Fullscreen
+            {
+                app.player_mode = PlayerMode::Hidden;
+                app.player_renderer.open_spring.snap(0.0);
+                app.player_renderer.closing_to_hidden = false;
+                return WinAction::Hide(app.hwnd_player);
+            } else {
+                app.player_renderer.trigger_close();
+                return WinAction::None;
+            }
+        }
+
+        app.player_mode = mode;
+        app.player_renderer.trigger_open();
+
+        let mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+        let scale = dpi_scale(app.hwnd_island);
+
+        if mode == PlayerMode::Fullscreen {
+            app.player_opens_from_bottom = true;
+            WinAction::Show(
+                app.hwnd_player,
+                mon.left,
+                mon.top,
+                mon.right - mon.left,
+                mon.bottom - mon.top,
+            )
+        } else {
+            let pw = ((POPUP_WIN_DIP_W as f32) * scale).round() as i32;
+            let snap = app.media.snapshot();
+            let dyn_h = popup_dip_height(
+                &app.cfg,
+                snap.session_count,
+                snap.app_volume.is_some(),
+            );
+            let ph = ((dyn_h as f32) * scale).round() as i32;
+            let gap = (8.0 * scale).round() as i32;
+
+            let mut work_rc = mon;
+            unsafe {
+                let hmon = MonitorFromWindow(app.hwnd_island, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    work_rc = mi.rcWork;
+                }
+            }
+            // Reserve at least 54px at bottom if rcWork == rcMonitor (e.g. RustyFiles overlay mode)
+            if work_rc.bottom == mon.bottom {
+                work_rc.bottom -= (54.0 * scale).round() as i32;
+            }
+            let margin = (8.0 * scale).round() as i32;
+
+            let (x, y, from_bottom) = match app.cfg.popup_placement {
+                PopupPlacement::NearIsland => {
+                    let mut ir = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(app.hwnd_island, &mut ir);
+                    }
+                    let mut x = ir.left + (6.0 * scale).round() as i32;
+                    x = x.clamp(mon.left + margin, (mon.right - pw - margin).max(mon.left + margin));
+                    let mid_y = (mon.top + mon.bottom) / 2;
+                    let fb = ir.top > mid_y;
+                    let y = if fb {
+                        (ir.top - ph - gap).max(mon.top + margin)
+                    } else {
+                        (ir.bottom + gap).min(mon.bottom - ph - margin)
+                    };
+                    (x, y, fb)
+                }
+                PopupPlacement::BottomLeft => {
+                    (work_rc.left + margin, work_rc.bottom - ph - margin, true)
+                }
+                PopupPlacement::BottomCenter => (
+                    work_rc.left + ((work_rc.right - work_rc.left) - pw) / 2,
+                    work_rc.bottom - ph - margin,
+                    true,
+                ),
+                PopupPlacement::BottomRight => (
+                    work_rc.right - pw - margin,
+                    work_rc.bottom - ph - margin,
+                    true,
+                ),
+                PopupPlacement::TopLeft => (work_rc.left + margin, work_rc.top + margin, false),
+                PopupPlacement::TopCenter => (
+                    work_rc.left + ((work_rc.right - work_rc.left) - pw) / 2,
+                    work_rc.top + margin,
+                    false,
+                ),
+                PopupPlacement::TopRight => (
+                    work_rc.right - pw - margin,
+                    work_rc.top + margin,
+                    false,
+                ),
+            };
+            app.player_opens_from_bottom = from_bottom;
+            WinAction::Show(app.hwnd_player, x, y, pw, ph)
+        }
+    });
+
+    unsafe {
+        match action {
+            WinAction::None => {}
+            WinAction::Hide(h) => {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            WinAction::Show(h, x, y, w, hgt) => {
+                let use_blur = APP.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|b| {
+                            b.as_ref().map(|a| {
+                                if mode == PlayerMode::Popup {
+                                    false
+                                } else {
+                                    a.cfg.fs_blur
+                                }
+                            })
+                        })
+                        .unwrap_or(false)
+                });
+                apply_popup_blur(h, use_blur, false);
+                if mode == PlayerMode::Popup {
+                    APP.with(|c| {
+                        if let Ok(mut b) = c.try_borrow_mut() {
+                            if let Some(app) = b.as_mut() {
+                                if app.cfg.popup_blur {
+                                    app.player_renderer.capture_backdrop(x, y, w, hgt);
+                                }
+                            }
+                        }
+                    });
+                }
+                let _ = SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SET_WINDOW_POS_FLAGS(0));
+                let _ = ShowWindow(h, SW_SHOW);
+                let _ = SetForegroundWindow(h);
+            }
+        }
+    }
+}
+
+fn add_tray_icon(hwnd: HWND) {
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: GetModuleHandleW(None)
+                .ok()
+                .and_then(|hm| LoadIconW(hm, PCWSTR(1 as *const u16)).ok())
+                .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        let tip: Vec<u16> = "Usagi Island — ЛКМ настройки / ПКМ меню"
+            .encode_utf16()
+            .collect();
+        let len = tip.len().min(nid.szTip.len() - 1);
+        nid.szTip[..len].copy_from_slice(&tip[..len]);
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn remove_tray_icon(hwnd: HWND) {
+    unsafe {
+        let nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            ..Default::default()
+        };
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn show_context_menu(hwnd: HWND, cfg: &AppConfig) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let mons = enumerate_monitors();
+
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_STUDIO,
+            w!("Открыть настройки (Usagi Studio)..."),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_OPEN_FULLSCREEN,
+            w!("Полноэкранный плеер"),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_POPUP, w!("Всплывающий плеер"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        for (i, st) in VisualStyle::ALL.iter().copied().enumerate() {
+            let lbl: Vec<u16> = format!("Стиль: {}\0", st.label()).encode_utf16().collect();
+            let flags = if cfg.style == st {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            let _ = AppendMenuW(menu, flags, CMD_STYLE_BASE + i, PCWSTR(lbl.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        for i in 0..mons.len().max(1) {
+            let label: Vec<u16> = format!("Монитор {}\0", i + 1).encode_utf16().collect();
+            let flags =
+                if cfg.monitor_index == i + 1 && cfg.position_mode == PositionMode::Anchor {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+            let _ = AppendMenuW(menu, flags, CMD_MON_BASE + i, PCWSTR(label.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        for (i, edge) in AnchorEdge::ALL.iter().copied().enumerate() {
+            let lbl: Vec<u16> = format!("Позиция: {}\0", edge.label())
+                .encode_utf16()
+                .collect();
+            let checked = cfg.position_mode == PositionMode::Anchor && cfg.anchor == edge;
+            let _ = AppendMenuW(
+                menu,
+                if checked { MF_STRING | MF_CHECKED } else { MF_STRING },
+                CMD_ANCHOR_BASE + i,
+                PCWSTR(lbl.as_ptr()),
+            );
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Открыть config.json"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_RELOAD_CONFIG,
+            w!("Перезагрузить config.json"),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Выход"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+
+        if cmd.0 != 0 {
+            handle_menu_cmd(hwnd, cmd.0 as usize);
+        }
+    }
+}
+
+fn open_json_in_editor() {
+    let path = AppConfig::config_path();
+    let wide: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            None,
+            None,
+            SW_SHOWNOACTIVATE,
+        );
+    }
+}
+
+fn handle_menu_cmd(hwnd_island: HWND, cmd: usize) {
+    match cmd {
+        CMD_EXIT => unsafe { PostQuitMessage(0) },
+        CMD_OPEN_STUDIO => post_open_studio(hwnd_island),
+        CMD_OPEN_POPUP => post_player_mode(hwnd_island, PlayerMode::Popup),
+        CMD_OPEN_FULLSCREEN => post_player_mode(hwnd_island, PlayerMode::Fullscreen),
+        CMD_OPEN_CONFIG => open_json_in_editor(),
+        _ => {
+            let mut sync = false;
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+                match cmd {
+                    CMD_RELOAD_CONFIG => {
+                        app.cfg = AppConfig::load();
+                        apply_hotkeys(app.hwnd_island, &app.cfg);
+                        sync = true;
+                    }
+                    c if (CMD_STYLE_BASE..CMD_STYLE_BASE + 6).contains(&c) => {
+                        let st = VisualStyle::ALL[c - CMD_STYLE_BASE];
+                        app.cfg.apply_preset(st);
+                        let _ = app.cfg.save();
+                        sync = true;
+                    }
+                    c if (CMD_ANCHOR_BASE..CMD_ANCHOR_BASE + 6).contains(&c) => {
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        app.cfg.anchor = AnchorEdge::ALL[c - CMD_ANCHOR_BASE];
+                        let _ = app.cfg.save();
+                        sync = true;
+                    }
+                    c if (CMD_MON_BASE..CMD_MON_BASE + 16).contains(&c) => {
+                        app.cfg.monitor_index = (c - CMD_MON_BASE) + 1;
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        let _ = app.cfg.save();
+                        sync = true;
+                    }
+                    _ => {}
+                }
+            });
+            if sync {
+                post_sync_island(hwnd_island);
+            }
+        }
+    }
+}
+
+fn render_tick() {
+    let mut hide_player_hwnd: Option<HWND> = None;
+
+    APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return;
+        };
+        let Some(app) = borrow.as_mut() else { return };
+
+        let dt = app.clock.tick();
+        let media = app.media.snapshot();
+        let vis_needed = ((app.cfg.visualizer_mode != config::VisualizerMode::Off
+            && (app.cfg.taskbar_vis_placement != config::TaskbarVisPlacement::Off
+                || (app.player_mode == PlayerMode::Popup
+                    && app.cfg.popup_vis_placement != config::PopupVisPlacement::Off)))
+            || (app.player_mode == PlayerMode::Fullscreen
+                && app.cfg.fs_vis_mode != config::VisualizerMode::Off
+                && app.cfg.fs_vis_placement != config::FsVisPlacement::Off))
+            && media.is_playing
+            && (!app.hidden_by_fs || app.player_mode == PlayerMode::Fullscreen);
+        app.vis
+            .set_tuning(app.cfg.vis_smoothing, app.cfg.vis_low_freq, app.cfg.vis_high_freq);
+        app.vis.set_active(vis_needed);
+        let bars = app.vis.snapshot();
+
+        if !app.hidden_by_fs {
+            let scale = dpi_scale(app.hwnd_island);
+            app.renderer.render(
+                app.hwnd_island,
+                dt,
+                scale,
+                &app.cfg,
+                &media,
+                &bars,
+                app.vpn_connected,
+                app.island_hover,
+                app.island_mouse_inside,
+            );
+        }
+
+        if app.player_mode != PlayerMode::Hidden {
+            let scale = dpi_scale(app.hwnd_player);
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(app.hwnd_player, &mut wr);
+            }
+            let finished_closing = app.player_renderer.render(
+                app.hwnd_player,
+                dt,
+                wr,
+                scale,
+                app.player_mode,
+                app.player_opens_from_bottom,
+                &app.cfg,
+                &media,
+                &bars,
+                app.player_hover,
+                app.player_scrub_ratio,
+            );
+            if finished_closing {
+                app.player_mode = PlayerMode::Hidden;
+                hide_player_hwnd = Some(app.hwnd_player);
+            }
+        }
+
+        if app.studio_visible {
+            let scale = dpi_scale(app.hwnd_studio);
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(app.hwnd_studio, &mut wr);
+            }
+            let mon_cnt = enumerate_monitors().len().max(1);
+            app.studio_renderer.render(
+                app.hwnd_studio,
+                wr,
+                scale,
+                &app.cfg,
+                mon_cnt,
+                app.studio_hover,
+                app.studio_recording_hk,
+                &app.updater.status(),
+            );
+        }
+
+        if app.menu_visible {
+            let scale = dpi_scale(app.hwnd_menu);
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(app.hwnd_menu, &mut wr);
+            }
+            app.menu_renderer.render(
+                app.hwnd_menu,
+                wr,
+                scale,
+                &app.cfg,
+                app.vpn_connected,
+                app.menu_hover,
+            );
+        }
+    });
+
+    if let Some(h) = hide_player_hwnd {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+unsafe extern "system" fn island_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_WINDOWPOSCHANGING => {
+            if FORCE_TOPMOST_FLAG.load(Ordering::Relaxed)
+                && !HIDDEN_BY_FS_FLAG.load(Ordering::Relaxed)
+                && lparam.0 != 0
+            {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                wp.hwndInsertAfter = HWND_TOPMOST;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_SYNC_ISLAND_POS => {
+            execute_sync_island();
+            LRESULT(0)
+        }
+        WM_OPEN_STUDIO_ASYNC => {
+            execute_open_studio();
+            LRESULT(0)
+        }
+        WM_SET_PLAYER_ASYNC => {
+            execute_set_player_mode(wparam_to_mode(wparam));
+            LRESULT(0)
+        }
+        WM_OPEN_MENU_ASYNC => {
+            execute_open_menu();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_RENDER {
+                render_tick();
+            } else if wparam.0 == TIMER_TOPMOST {
+                enforce_topmost_above_dock_safe();
+            } else if wparam.0 == TIMER_SLOW {
+                let mut show_change: Option<bool> = None;
+                APP.with(|cell| {
+                    let Ok(mut borrow) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    let Some(app) = borrow.as_mut() else { return };
+
+                    if app.cfg.enable_vpn {
+                        app.vpn_connected = vpn::is_vpn_connected(
+                            &app.cfg.vpn_conf_path,
+                            &app.cfg.vpn_tunnel_name,
+                        );
+                    }
+                    if app.cfg.hide_in_fullscreen && app.player_mode != PlayerMode::Fullscreen {
+                        let is_fs = SHQueryUserNotificationState()
+                            .map(|st| st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_BUSY)
+                            .unwrap_or(false);
+                        if is_fs != app.hidden_by_fs {
+                            app.hidden_by_fs = is_fs;
+                            HIDDEN_BY_FS_FLAG.store(is_fs, Ordering::Relaxed);
+                            show_change = Some(!is_fs);
+                        }
+                    } else if app.hidden_by_fs {
+                        app.hidden_by_fs = false;
+                        HIDDEN_BY_FS_FLAG.store(false, Ordering::Relaxed);
+                        show_change = Some(true);
+                    }
+                    // Only hide the whole island HWND when no media AND VPN button is disabled;
+                    // if VPN is enabled, render.rs hides only the media capsule while keeping VPN visible!
+                    if app.cfg.hide_when_no_media && !app.cfg.enable_vpn {
+                        let no_m = !app.media.snapshot().has_session;
+                        if no_m != app.hidden_by_no_media {
+                            app.hidden_by_no_media = no_m;
+                            show_change = Some(!no_m && !app.hidden_by_fs);
+                        }
+                    } else if app.hidden_by_no_media {
+                        app.hidden_by_no_media = false;
+                        show_change = Some(!app.hidden_by_fs);
+                    }
+                });
+                if let Some(vis) = show_change {
+                    let _ = ShowWindow(hwnd, if vis { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                }
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let mut next_mode: Option<PlayerMode> = None;
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+                match wparam.0 as i32 {
+                    HK_ID_PLAY_PAUSE => app.media.send(MediaCommand::TogglePlayPause),
+                    HK_ID_NEXT => app.media.send(MediaCommand::Next),
+                    HK_ID_PREV => app.media.send(MediaCommand::Previous),
+                    HK_ID_FULLSCREEN => {
+                        next_mode = Some(if app.player_mode == PlayerMode::Fullscreen {
+                            PlayerMode::Hidden
+                        } else {
+                            PlayerMode::Fullscreen
+                        });
+                    }
+                    _ => {}
+                }
+            });
+            if let Some(m) = next_mode {
+                post_player_mode(hwnd, m);
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let is_ptr = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        let a = b.as_ref()?;
+                        if hwnd == a.hwnd_island {
+                            Some(a.island_hover != HitZone::None)
+                        } else if hwnd == a.hwnd_player {
+                            Some(!matches!(
+                                a.player_hover,
+                                PlayerHit::None | PlayerHit::OutsideCard
+                            ))
+                        } else if hwnd == a.hwnd_studio {
+                            let (hx, hy) = a.studio_hover?;
+                            Some(matches!(
+                                a.studio_renderer.hit_test(hx, hy),
+                                Some(c) if !matches!(c, StudioControl::DragHeader)
+                            ))
+                        } else if hwnd == a.hwnd_menu {
+                            let (hx, hy) = a.menu_hover?;
+                            Some(a.menu_renderer.hit_test(hx, hy).is_some())
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+            set_pointer_cursor(is_ptr);
+            LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            let mut drag_to: Option<(i32, i32)> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if !app.island_mouse_inside {
+                    app.island_mouse_inside = true;
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                if app.dragging_island {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let dx = pt.x - app.drag_start_cursor.x;
+                    let dy = pt.y - app.drag_start_cursor.y;
+                    if dx.abs() > 4 || dy.abs() > 4 {
+                        app.drag_moved = true;
+                    }
+                    if app.drag_moved {
+                        drag_to = Some((app.drag_start_win.x + dx, app.drag_start_win.y + dy));
+                    }
+                } else {
+                    app.island_hover = app.renderer.zones.hit_test(x, y);
+                }
+            });
+
+            if let Some((nx, ny)) = drag_to {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    nx,
+                    ny,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            APP.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(app) = borrow.as_mut() {
+                        app.island_mouse_inside = false;
+                        app.island_hover = HitZone::None;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            APP.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(app) = borrow.as_mut() {
+                        let hit = app.renderer.zones.hit_test(x, y);
+                        app.renderer.trigger_press_bounce(hit);
+                        app.dragging_island = true;
+                        app.drag_moved = false;
+                        let _ = GetCursorPos(&mut app.drag_start_cursor);
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut wr);
+                        app.drag_start_win = POINT {
+                            x: wr.left,
+                            y: wr.top,
+                        };
+                    }
+                }
+            });
+            SetCapture(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        if app.cfg.wheel_switch_track
+                            && app.last_wheel_time.elapsed().as_millis() >= 250
+                        {
+                            app.last_wheel_time = std::time::Instant::now();
+                            if delta > 0 {
+                                app.media.send(MediaCommand::Previous);
+                            } else if delta < 0 {
+                                app.media.send(MediaCommand::Next);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            let _ = ReleaseCapture();
+
+            let mut do_open_studio = false;
+            let mut next_player: Option<PlayerMode> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                let was_dragged = app.drag_moved;
+                app.dragging_island = false;
+                app.drag_moved = false;
+
+                if was_dragged {
+                    let mut wr = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut wr);
+                    app.cfg.position_mode = PositionMode::Free;
+                    app.cfg.free_x = wr.left;
+                    app.cfg.free_y = wr.top;
+                    let _ = app.cfg.save();
+                } else {
+                    match app.renderer.zones.hit_test(x, y) {
+                        HitZone::Prev => app.media.send(MediaCommand::Previous),
+                        HitZone::PlayPause => app.media.send(MediaCommand::TogglePlayPause),
+                        HitZone::Next => app.media.send(MediaCommand::Next),
+                        HitZone::Settings => do_open_studio = true,
+                        HitZone::CoverArt => {
+                            if app.cfg.cover_click_play_pause {
+                                app.media.send(MediaCommand::TogglePlayPause);
+                            } else {
+                                let open = app.player_mode != PlayerMode::Hidden
+                                    && !app.player_renderer.closing_to_hidden;
+                                next_player = Some(if open {
+                                    PlayerMode::Hidden
+                                } else {
+                                    PlayerMode::Popup
+                                });
+                            }
+                        }
+                        HitZone::OpenPlayer => {
+                            let open = app.player_mode != PlayerMode::Hidden
+                                && !app.player_renderer.closing_to_hidden;
+                            next_player = Some(if open {
+                                PlayerMode::Hidden
+                            } else {
+                                PlayerMode::Popup
+                            });
+                        }
+                        HitZone::Vpn => {
+                            let exe = app.cfg.vpn_exe_path.clone();
+                            let conf = app.cfg.vpn_conf_path.clone();
+                            let name = app.cfg.vpn_tunnel_name.clone();
+                            std::thread::spawn(move || vpn::toggle_vpn(&exe, &conf, &name));
+                        }
+                        HitZone::None => {}
+                    }
+                }
+            });
+
+            if do_open_studio {
+                post_open_studio(hwnd);
+            }
+            if let Some(m) = next_player {
+                post_player_mode(hwnd, m);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            post_open_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            let ev = lparam.0 as u32;
+            if ev == WM_RBUTTONUP {
+                post_open_menu(hwnd);
+            } else if ev == WM_LBUTTONUP {
+                post_open_studio(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unregister_all(hwnd);
+            remove_tray_icon(hwnd);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn player_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ACTIVATE => {
+            let active = (wparam.0 & 0xFFFF) as u32;
+            if active == 0 {
+                let other = HWND(lparam.0 as *mut std::ffi::c_void);
+                let (island_to_close, reclaim) = APP.with(|cell| {
+                    let Ok(borrow) = cell.try_borrow() else {
+                        return (None, false);
+                    };
+                    let Some(app) = borrow.as_ref() else {
+                        return (None, false);
+                    };
+                    let suppressed = app
+                        .suppress_popup_close_until
+                        .map(|t| Instant::now() < t)
+                        .unwrap_or(false);
+                    if app.player_mode == PlayerMode::Popup
+                        && other != app.hwnd_island
+                        && other != app.hwnd_studio
+                    {
+                        if suppressed {
+                            (None, true)
+                        } else {
+                            (Some(app.hwnd_island), false)
+                        }
+                    } else {
+                        (None, false)
+                    }
+                });
+                if reclaim {
+                    let _ = SetForegroundWindow(hwnd);
+                } else if let Some(h_isl) = island_to_close {
+                    post_player_mode(h_isl, PlayerMode::Hidden);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let is_ptr = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        let a = b.as_ref()?;
+                        if hwnd == a.hwnd_island {
+                            Some(a.island_hover != HitZone::None)
+                        } else if hwnd == a.hwnd_player {
+                            Some(!matches!(
+                                a.player_hover,
+                                PlayerHit::None | PlayerHit::OutsideCard
+                            ))
+                        } else if hwnd == a.hwnd_studio {
+                            let (hx, hy) = a.studio_hover?;
+                            Some(matches!(
+                                a.studio_renderer.hit_test(hx, hy),
+                                Some(c) if !matches!(c, StudioControl::DragHeader)
+                            ))
+                        } else if hwnd == a.hwnd_menu {
+                            let (hx, hy) = a.menu_hover?;
+                            Some(a.menu_renderer.hit_test(hx, hy).is_some())
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+            set_pointer_cursor(is_ptr);
+            LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            APP.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(app) = borrow.as_mut() {
+                        if app.player_scrubbing {
+                            app.player_scrub_ratio =
+                                Some(app.player_renderer.zones.seek_ratio_at(x));
+                        } else if app.player_vol_dragging {
+                            let v = app.player_renderer.zones.volume_ratio_at(x);
+                            app.media.send(MediaCommand::SetVolume(v));
+                        } else {
+                            let is_fs = app.player_mode == PlayerMode::Fullscreen;
+                            app.player_hover = app.player_renderer.zones.hit_test(x, y, is_fs);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            let mut capture = false;
+            APP.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(app) = borrow.as_mut() {
+                        let is_fs = app.player_mode == PlayerMode::Fullscreen;
+                        let hit = app.player_renderer.zones.hit_test(x, y, is_fs);
+                        app.player_renderer.trigger_press(hit);
+                        if hit == PlayerHit::SeekBar {
+                            app.player_scrubbing = true;
+                            app.player_scrub_ratio =
+                                Some(app.player_renderer.zones.seek_ratio_at(x));
+                            capture = true;
+                        } else if hit == PlayerHit::VolumeBar {
+                            app.player_vol_dragging = true;
+                            let v = app.player_renderer.zones.volume_ratio_at(x);
+                            app.media.send(MediaCommand::SetVolume(v));
+                            capture = true;
+                        }
+                    }
+                }
+            });
+            if capture {
+                SetCapture(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        if app.cfg.wheel_switch_track
+                            && app.last_wheel_time.elapsed().as_millis() >= 250
+                        {
+                            app.last_wheel_time = std::time::Instant::now();
+                            if delta > 0 {
+                                app.media.send(MediaCommand::Previous);
+                            } else if delta < 0 {
+                                app.media.send(MediaCommand::Next);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+
+            let mut release = false;
+            let mut open_st: Option<HWND> = None;
+            let mut next_mode: Option<(HWND, PlayerMode)> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if app.player_scrubbing {
+                    release = true;
+                    let r = app
+                        .player_scrub_ratio
+                        .unwrap_or_else(|| app.player_renderer.zones.seek_ratio_at(x));
+                    app.player_scrubbing = false;
+                    app.player_scrub_ratio = None;
+                    app.media.send(MediaCommand::SeekRatio(r));
+                    return;
+                }
+                if app.player_vol_dragging {
+                    release = true;
+                    app.player_vol_dragging = false;
+                    return;
+                }
+                let is_fs = app.player_mode == PlayerMode::Fullscreen;
+                match app.player_renderer.zones.hit_test(x, y, is_fs) {
+                    PlayerHit::PrevSession => app.media.send(MediaCommand::PrevSession),
+                    PlayerHit::NextSession => app.media.send(MediaCommand::NextSession),
+                    PlayerHit::Close | PlayerHit::OutsideCard => {
+                        next_mode = Some((app.hwnd_island, PlayerMode::Hidden));
+                    }
+                    PlayerHit::ToggleFullscreen => {
+                        let nm = if is_fs {
+                            PlayerMode::Popup
+                        } else {
+                            PlayerMode::Fullscreen
+                        };
+                        next_mode = Some((app.hwnd_island, nm));
+                    }
+                    PlayerHit::OpenSettings => open_st = Some(app.hwnd_island),
+                    PlayerHit::Shuffle => {
+                        app.suppress_popup_close_until =
+                            Some(Instant::now() + Duration::from_millis(800));
+                        app.media.send(MediaCommand::ToggleShuffle);
+                    }
+                    PlayerHit::Prev => app.media.send(MediaCommand::Previous),
+                    PlayerHit::PlayPause => app.media.send(MediaCommand::TogglePlayPause),
+                    PlayerHit::Next => app.media.send(MediaCommand::Next),
+                    PlayerHit::Repeat => {
+                        app.suppress_popup_close_until =
+                            Some(Instant::now() + Duration::from_millis(800));
+                        app.media.send(MediaCommand::CycleRepeat);
+                    }
+                    _ => {}
+                }
+            });
+
+            if release {
+                let _ = ReleaseCapture();
+            }
+            if let Some(h_isl) = open_st {
+                post_open_studio(h_isl);
+            }
+            if let Some((h_isl, m)) = next_mode {
+                post_player_mode(h_isl, m);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            let mut next_mode: Option<(HWND, PlayerMode)> = None;
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+                match vk {
+                    x if x == VK_ESCAPE.0 as u32 => {
+                        next_mode = Some((app.hwnd_island, PlayerMode::Hidden))
+                    }
+                    0x20 => app.media.send(MediaCommand::TogglePlayPause),
+                    0x27 => app.media.send(MediaCommand::Next),
+                    0x25 => app.media.send(MediaCommand::Previous),
+                    0x46 | 0x7A => {
+                        let nm = if app.player_mode == PlayerMode::Fullscreen {
+                            PlayerMode::Popup
+                        } else {
+                            PlayerMode::Fullscreen
+                        };
+                        next_mode = Some((app.hwnd_island, nm));
+                    }
+                    _ => {}
+                }
+            });
+            if let Some((h_isl, m)) = next_mode {
+                post_player_mode(h_isl, m);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn studio_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SETCURSOR => {
+            let is_ptr = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        let a = b.as_ref()?;
+                        if hwnd == a.hwnd_island {
+                            Some(a.island_hover != HitZone::None)
+                        } else if hwnd == a.hwnd_player {
+                            Some(!matches!(
+                                a.player_hover,
+                                PlayerHit::None | PlayerHit::OutsideCard
+                            ))
+                        } else if hwnd == a.hwnd_studio {
+                            let (hx, hy) = a.studio_hover?;
+                            Some(matches!(
+                                a.studio_renderer.hit_test(hx, hy),
+                                Some(c) if !matches!(c, StudioControl::DragHeader)
+                            ))
+                        } else if hwnd == a.hwnd_menu {
+                            let (hx, hy) = a.menu_hover?;
+                            Some(a.menu_renderer.hit_test(hx, hy).is_some())
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+            set_pointer_cursor(is_ptr);
+            LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+
+            let mut move_studio_to: Option<(i32, i32)> = None;
+            let mut sync_island: Option<HWND> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+                app.studio_hover = Some((x, y));
+
+                if app.studio_dragging_win {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    move_studio_to = Some((
+                        app.studio_drag_start_win.x + (pt.x - app.studio_drag_start_cursor.x),
+                        app.studio_drag_start_win.y + (pt.y - app.studio_drag_start_cursor.y),
+                    ));
+                } else if let Some((sid, trk)) = app.studio_active_slider {
+                    let ratio = (x - trk.left) / (trk.right - trk.left).max(1.0);
+                    apply_slider_ratio(&mut app.cfg, sid, ratio);
+                    if matches!(sid, SliderId::OffsetX | SliderId::OffsetY) {
+                        app.cfg.position_mode = PositionMode::Anchor;
+                    }
+                    sync_island = Some(app.hwnd_island);
+                }
+            });
+
+            if let Some((nx, ny)) = move_studio_to {
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            }
+            if let Some(h_isl) = sync_island {
+                post_sync_island(h_isl);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            let mut capture = false;
+            let mut sync_island: Option<HWND> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if let Some(ctrl) = app.studio_renderer.hit_test(x, y) {
+                    match ctrl {
+                        StudioControl::DragHeader => {
+                            app.studio_dragging_win = true;
+                            let _ = GetCursorPos(&mut app.studio_drag_start_cursor);
+                            let mut wr = RECT::default();
+                            let _ = GetWindowRect(hwnd, &mut wr);
+                            app.studio_drag_start_win = POINT {
+                                x: wr.left,
+                                y: wr.top,
+                            };
+                            capture = true;
+                        }
+                        StudioControl::Slider(sid, trk) => {
+                            app.studio_active_slider = Some((sid, trk));
+                            let ratio = (x - trk.left) / (trk.right - trk.left).max(1.0);
+                            apply_slider_ratio(&mut app.cfg, sid, ratio);
+                            if matches!(sid, SliderId::OffsetX | SliderId::OffsetY) {
+                                app.cfg.position_mode = PositionMode::Anchor;
+                            }
+                            sync_island = Some(app.hwnd_island);
+                            capture = true;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
+            if capture {
+                SetCapture(hwnd);
+            }
+            if let Some(h_isl) = sync_island {
+                post_sync_island(h_isl);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        if app.cfg.wheel_switch_track
+                            && app.last_wheel_time.elapsed().as_millis() >= 250
+                        {
+                            app.last_wheel_time = std::time::Instant::now();
+                            if delta > 0 {
+                                app.media.send(MediaCommand::Previous);
+                            } else if delta < 0 {
+                                app.media.send(MediaCommand::Next);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+
+            let mut release = false;
+            let mut do_close = false;
+            let mut do_open_json = false;
+            let mut sync_island: Option<HWND> = None;
+
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if app.studio_dragging_win || app.studio_active_slider.is_some() {
+                    release = true;
+                    let had_slider = app.studio_active_slider.is_some();
+                    app.studio_dragging_win = false;
+                    app.studio_active_slider = None;
+                    if had_slider {
+                        let _ = app.cfg.save();
+                    }
+                    return;
+                }
+
+                let Some(ctrl) = app.studio_renderer.hit_test(x, y) else {
+                    app.studio_recording_hk = None;
+                    return;
+                };
+                match ctrl {
+                    StudioControl::Close => do_close = true,
+                    StudioControl::Tab(idx) => {
+                        app.studio_renderer.active_tab = idx;
+                        app.studio_recording_hk = None;
+                    }
+                    StudioControl::Preset(st) => {
+                        app.cfg.apply_preset(st);
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::SetCapsuleLayout(lay) => {
+                        app.cfg.capsule_layout = lay;
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::SetVpnBadge(b) => {
+                        app.cfg.vpn_badge_style = b;
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::ToggleSwapOrder => {
+                        app.cfg.swap_order = !app.cfg.swap_order;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetPopupLayout(pl) => {
+                        app.cfg.popup_layout = pl;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::TogglePopupFluentCard => {
+                        app.cfg.popup_fluent_card = !app.cfg.popup_fluent_card;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleShowBorder => {
+                        app.cfg.show_border = !app.cfg.show_border;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::NudgeOffsetX(delta) => {
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        app.cfg.offset_x = (app.cfg.offset_x + delta).clamp(0, 600);
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::NudgeOffsetY(delta) => {
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        app.cfg.offset_y = (app.cfg.offset_y + delta).clamp(0, 200);
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::ToggleHoverControls => {
+                        app.cfg.hover_controls = !app.cfg.hover_controls;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::Monitor(m) => {
+                        app.cfg.monitor_index = m;
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::Anchor(edge) => {
+                        app.cfg.anchor = edge;
+                        app.cfg.position_mode = PositionMode::Anchor;
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::Visualizer(vm) => {
+                        app.cfg.visualizer_mode = vm;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::VisDir(vd) => {
+                        app.cfg.vis_direction = vd;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::TaskbarVis(tp) => {
+                        app.cfg.taskbar_vis_placement = tp;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::PopupVis(pp) => {
+                        app.cfg.popup_vis_placement = pp;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::FsLayout(fl) => {
+                        app.cfg.fs_layout = fl;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::FsVisMode(vm) => {
+                        app.cfg.fs_vis_mode = vm;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::FsVis(fv) => {
+                        app.cfg.fs_vis_placement = fv;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::AnimProfile(ap) => {
+                        app.cfg.anim_profile = ap;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleMedia => {
+                        if app.cfg.enable_vpn || !app.cfg.enable_media {
+                            app.cfg.enable_media = !app.cfg.enable_media;
+                            let _ = app.cfg.save();
+                            sync_island = Some(app.hwnd_island);
+                        }
+                    }
+                    StudioControl::ToggleProgress => {
+                        app.cfg.show_progress_bar = !app.cfg.show_progress_bar;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleProgressGlow => {
+                        app.cfg.progress_glow = !app.cfg.progress_glow;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::TogglePopupBlur => {
+                        app.cfg.popup_blur = !app.cfg.popup_blur;
+                        let _ = app.cfg.save();
+                        if app.player_mode == PlayerMode::Popup {
+                            apply_popup_blur(app.hwnd_player, false, false);
+                        }
+                    }
+                    StudioControl::TogglePopupBorder => {
+                        app.cfg.popup_border = !app.cfg.popup_border;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleAutostart => {
+                        app.cfg.autostart = !app.cfg.autostart;
+                        let _ = app.cfg.save();
+                        apply_autostart_registry(app.cfg.autostart);
+                    }
+                    StudioControl::TogglePopupVolume => {
+                        app.cfg.popup_show_volume = !app.cfg.popup_show_volume;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetPopupPlacement(pp) => {
+                        app.cfg.popup_placement = pp;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetPopupAnimDir(pd) => {
+                        app.cfg.popup_anim_dir = pd;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleCoverClickPause => {
+                        app.cfg.cover_click_play_pause = !app.cfg.cover_click_play_pause;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleWheelSwitch => {
+                        app.cfg.wheel_switch_track = !app.cfg.wheel_switch_track;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleHideNoMedia => {
+                        app.cfg.hide_when_no_media = !app.cfg.hide_when_no_media;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleLightTheme => {
+                        app.cfg.light_theme = !app.cfg.light_theme;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleFsBlur => {
+                        app.cfg.fs_blur = !app.cfg.fs_blur;
+                        let _ = app.cfg.save();
+                        if app.player_mode == PlayerMode::Fullscreen {
+                            apply_popup_blur(app.hwnd_player, app.cfg.fs_blur, false);
+                        }
+                    }
+                    StudioControl::ToggleCoverTint => {
+                        app.cfg.dynamic_cover_tint = !app.cfg.dynamic_cover_tint;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleMarquee => {
+                        app.cfg.marquee_titles = !app.cfg.marquee_titles;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleHoverExpand => {
+                        app.cfg.hover_expand = !app.cfg.hover_expand;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleForceTopmost => {
+                        app.cfg.force_topmost = !app.cfg.force_topmost;
+                        FORCE_TOPMOST_FLAG.store(app.cfg.force_topmost, Ordering::Relaxed);
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleVpn => {
+                        if app.cfg.enable_media || !app.cfg.enable_vpn {
+                            app.cfg.enable_vpn = !app.cfg.enable_vpn;
+                            let _ = app.cfg.save();
+                            sync_island = Some(app.hwnd_island);
+                        }
+                    }
+                    StudioControl::ToggleVpnGreenBg => {
+                        app.cfg.vpn_green_bg = !app.cfg.vpn_green_bg;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleFsHide => {
+                        app.cfg.hide_in_fullscreen = !app.cfg.hide_in_fullscreen;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleHotkeys => {
+                        app.cfg.enable_hotkeys = !app.cfg.enable_hotkeys;
+                        apply_hotkeys(app.hwnd_island, &app.cfg);
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::RecordHotkey(slot) => {
+                        app.studio_recording_hk = if app.studio_recording_hk == Some(slot) {
+                            None
+                        } else {
+                            Some(slot)
+                        };
+                    }
+                    StudioControl::CheckOrInstallUpdate => {
+                        match app.updater.status() {
+                            updater::UpdateStatus::Available { download_url, .. } => {
+                                let h_main = app.hwnd_island.0 as isize;
+                                updater::spawn_install_update(
+                                    download_url,
+                                    app.updater.clone(),
+                                    move || unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(h_main as *mut std::ffi::c_void),
+                                            WM_DESTROY,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                );
+                            }
+                            updater::UpdateStatus::Checking
+                            | updater::UpdateStatus::Downloading => {}
+                            _ => {
+                                updater::spawn_check_update(
+                                    app.cfg.update_repo.clone(),
+                                    app.updater.clone(),
+                                );
+                            }
+                        }
+                    }
+                    StudioControl::OpenJson => do_open_json = true,
+                    _ => {}
+                }
+            });
+
+            if release {
+                let _ = ReleaseCapture();
+            }
+            if do_close {
+                execute_close_studio();
+            }
+            if do_open_json {
+                open_json_in_editor();
+            }
+            if let Some(h_isl) = sync_island {
+                post_sync_island(h_isl);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u32;
+            let mut do_close = false;
+            APP.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return;
+                };
+                let Some(app) = borrow.as_mut() else { return };
+
+                if let Some(slot) = app.studio_recording_hk {
+                    if vk == VK_ESCAPE.0 as u32 {
+                        app.studio_recording_hk = None;
+                        return;
+                    }
+                    let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                    let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                    let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    let win = (GetKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0
+                        || (GetKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0;
+
+                    if let Some(combo) = format_vk_combo(ctrl, alt, shift, win, vk) {
+                        match slot {
+                            HotkeySlot::PlayPause => app.cfg.hk_play_pause = combo,
+                            HotkeySlot::Next => app.cfg.hk_next = combo,
+                            HotkeySlot::Prev => app.cfg.hk_prev = combo,
+                            HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = combo,
+                        }
+                        app.studio_recording_hk = None;
+                        app.cfg.enable_hotkeys = true;
+                        apply_hotkeys(app.hwnd_island, &app.cfg);
+                        let _ = app.cfg.save();
+                    }
+                } else if vk == VK_ESCAPE.0 as u32 {
+                    do_close = true;
+                }
+            });
+            if do_close {
+                execute_close_studio();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn menu_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                execute_close_menu();
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let is_ptr = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        let a = b.as_ref()?;
+                        if hwnd == a.hwnd_island {
+                            Some(a.island_hover != HitZone::None)
+                        } else if hwnd == a.hwnd_player {
+                            Some(!matches!(
+                                a.player_hover,
+                                PlayerHit::None | PlayerHit::OutsideCard
+                            ))
+                        } else if hwnd == a.hwnd_studio {
+                            let (hx, hy) = a.studio_hover?;
+                            Some(matches!(
+                                a.studio_renderer.hit_test(hx, hy),
+                                Some(c) if !matches!(c, StudioControl::DragHeader)
+                            ))
+                        } else if hwnd == a.hwnd_menu {
+                            let (hx, hy) = a.menu_hover?;
+                            Some(a.menu_renderer.hit_test(hx, hy).is_some())
+                        } else {
+                            Some(false)
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+            set_pointer_cursor(is_ptr);
+            LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        app.menu_hover = Some((x, y));
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        if app.cfg.wheel_switch_track
+                            && app.last_wheel_time.elapsed().as_millis() >= 250
+                        {
+                            app.last_wheel_time = std::time::Instant::now();
+                            if delta > 0 {
+                                app.media.send(MediaCommand::Previous);
+                            } else if delta < 0 {
+                                app.media.send(MediaCommand::Next);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let scale = dpi_scale(hwnd);
+            let x = ((lparam.0 & 0xFFFF) as i16 as f32) / scale;
+            let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f32) / scale;
+
+            let hit_opt = APP.with(|cell| {
+                let Ok(mut b) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                let app = b.as_mut()?;
+                let act = app.menu_renderer.hit_test(x, y)?;
+                let h_isl = app.hwnd_island;
+                match act {
+                    MenuAction::ToggleHoverControls => {
+                        app.cfg.hover_controls = !app.cfg.hover_controls;
+                        let _ = app.cfg.save();
+                    }
+                    MenuAction::ToggleVpn => {
+                        let exe = app.cfg.vpn_exe_path.clone();
+                        let conf = app.cfg.vpn_conf_path.clone();
+                        let name = app.cfg.vpn_tunnel_name.clone();
+                        std::thread::spawn(move || vpn::toggle_vpn(&exe, &conf, &name));
+                    }
+                    _ => {}
+                }
+                Some((act, h_isl))
+            });
+
+            execute_close_menu();
+            if let Some((act, h_isl)) = hit_opt {
+                match act {
+                    MenuAction::OpenStudio => post_open_studio(h_isl),
+                    MenuAction::OpenPopup => post_player_mode(h_isl, PlayerMode::Popup),
+                    MenuAction::OpenFullscreen => post_player_mode(h_isl, PlayerMode::Fullscreen),
+                    MenuAction::OpenConfig => open_json_in_editor(),
+                    MenuAction::Exit => PostQuitMessage(0),
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 as u32 == VK_ESCAPE.0 as u32 {
+                execute_close_menu();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+
+        let island_cls = w!("UsagiIslandBarV3");
+        let player_cls = w!("UsagiIslandPlayerV3");
+        let studio_cls = w!("UsagiIslandStudioV3");
+        let menu_cls = w!("UsagiIslandMenuV3");
+
+        for (name, proc) in [
+            (
+                island_cls,
+                island_wnd_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+            ),
+            (player_cls, player_wnd_proc),
+            (studio_cls, studio_wnd_proc),
+            (menu_cls, menu_wnd_proc),
+        ] {
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc),
+                hInstance: hinst.into(),
+                hCursor: cursor,
+                lpszClassName: name,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        }
+
+        let cfg = AppConfig::load();
+        FORCE_TOPMOST_FLAG.store(cfg.force_topmost, Ordering::Relaxed);
+
+        let Ok(hwnd_island) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            island_cls,
+            w!("Usagi Island"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            cfg.total_window_dip_width(),
+            cfg.total_window_dip_height(),
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let Ok(hwnd_player) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            player_cls,
+            w!("Usagi Immersive Player"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            POPUP_WIN_DIP_W,
+            POPUP_WIN_DIP_H,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let Ok(hwnd_studio) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_LAYERED,
+            studio_cls,
+            w!("Usagi Island Studio"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            STUDIO_DIP_W,
+            STUDIO_DIP_H,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let Ok(hwnd_menu) = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            menu_cls,
+            w!("Usagi Island Menu"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            MENU_DIP_W,
+            MENU_DIP_H,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let (ix, iy, ipw, iph) = compute_island_rect(hwnd_island, &cfg);
+        let _ = SetWindowPos(hwnd_island, HWND_TOPMOST, ix, iy, ipw, iph, SWP_NOACTIVATE);
+        apply_hotkeys(hwnd_island, &cfg);
+        add_tray_icon(hwnd_island);
+
+        let Ok(renderer) = IslandRenderer::new() else {
+            return;
+        };
+        let Ok(player_renderer) = ExpandedPlayerRenderer::new() else {
+            return;
+        };
+        let Ok(studio_renderer) = SettingsStudioRenderer::new() else {
+            return;
+        };
+        let Ok(menu_renderer) = ContextMenuRenderer::new() else {
+            return;
+        };
+
+        let media = MediaController::start();
+        let updater_state = updater::UpdaterState::new();
+        if cfg.auto_check_updates {
+            let repo_bg = cfg.update_repo.clone();
+            let upd_bg = updater_state.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(6));
+                updater::spawn_check_update(repo_bg, upd_bg);
+            });
+        }
+        let vis = AudioVisualizer::start();
+        let vpn_connected = if cfg.enable_vpn {
+            vpn::is_vpn_connected(&cfg.vpn_conf_path, &cfg.vpn_tunnel_name)
+        } else {
+            false
+        };
+
+        APP.with(|cell| {
+            *cell.borrow_mut() = Some(AppState {
+                hwnd_island,
+                hwnd_player,
+                hwnd_studio,
+                hwnd_menu,
+                clock: FrameClock::new(),
+                cfg,
+                media,
+                updater: updater_state,
+                vis,
+                renderer,
+                player_renderer,
+                studio_renderer,
+                menu_renderer,
+                vpn_connected,
+                island_hover: HitZone::None,
+                island_mouse_inside: false,
+                dragging_island: false,
+                drag_moved: false,
+                drag_start_cursor: POINT::default(),
+                drag_start_win: POINT::default(),
+                hidden_by_fs: false,
+                player_mode: PlayerMode::Hidden,
+                player_opens_from_bottom: true,
+                player_hover: PlayerHit::None,
+                player_scrubbing: false,
+                player_scrub_ratio: None,
+                player_vol_dragging: false,
+                last_wheel_time: std::time::Instant::now(),
+                suppress_popup_close_until: None,
+                hidden_by_no_media: false,
+                studio_visible: false,
+                studio_hover: None,
+                studio_dragging_win: false,
+                studio_drag_start_cursor: POINT::default(),
+                studio_drag_start_win: POINT::default(),
+                studio_active_slider: None,
+                studio_recording_hk: None,
+                menu_visible: false,
+                menu_hover: None,
+            });
+        });
+
+        let _ = ShowWindow(hwnd_island, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd_island, TIMER_RENDER, 12, None);
+        SetTimer(hwnd_island, TIMER_TOPMOST, 220, None);
+        SetTimer(hwnd_island, TIMER_SLOW, 1500, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        CoUninitialize();
+    }
+}
