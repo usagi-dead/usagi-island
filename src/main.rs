@@ -202,27 +202,34 @@ fn execute_open_menu() {
             return None;
         };
         let app = borrow.as_mut()?;
-        let mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+        let mut pt = POINT::default();
+        let mut ir = RECT::default();
+        let mut mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+            let _ = GetWindowRect(app.hwnd_island, &mut ir);
+            let hmon = windows::Win32::Graphics::Gdi::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                mon = mi.rcMonitor;
+            }
+        }
         let scale = dpi_scale(app.hwnd_island);
         let pw = ((MENU_DIP_W as f32) * scale).round() as i32;
         let ph = ((MENU_DIP_H as f32) * scale).round() as i32;
 
-        let mut pt = POINT::default();
-        let mut ir = RECT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut pt);
-            let _ = GetWindowRect(app.hwnd_island, &mut ir);
-        }
-        let x = pt.x.clamp(mon.left + 6, (mon.right - pw - 6).max(mon.left + 6));
-        let anchor_top = if pt.y >= ir.top && pt.y <= ir.bottom {
-            ir.top
-        } else {
-            pt.y
-        };
-        let y = if anchor_top - ph - 8 >= mon.top {
+        let on_island = pt.x >= ir.left && pt.x <= ir.right && pt.y >= ir.top && pt.y <= ir.bottom;
+        let x = pt.x.clamp(mon.left + 8, (mon.right - pw - 8).max(mon.left + 8));
+        let anchor_top = if on_island { ir.top } else { pt.y };
+        let y = if anchor_top - ph - 8 >= mon.top + 6 {
             anchor_top - ph - 8
+        } else if on_island {
+            (ir.bottom + 8).min(mon.bottom - ph - 8)
         } else {
-            (ir.bottom + 8).min(mon.bottom - ph - 6)
+            (pt.y + 8).min(mon.bottom - ph - 8)
         };
         app.menu_visible = true;
         app.menu_hover = None;
@@ -468,21 +475,58 @@ fn enforce_topmost_above_dock_safe() {
             app.hwnd_island,
             app.hwnd_player,
             app.hwnd_studio,
+            app.hwnd_menu,
             app.player_mode != PlayerMode::Hidden,
             app.studio_visible,
+            app.menu_visible,
         ))
     });
 
-    let Some((h_island, h_player, h_studio, player_vis, studio_vis)) = snap else {
+    let Some((h_island, h_player, h_studio, h_menu, player_vis, studio_vis, menu_vis)) = snap else {
         return;
     };
 
     unsafe {
+        // Yield to Windows Snipping Tool (Ножницы) and system overlays — never cover them!
+        let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        if !fg.is_invalid() {
+            let mut cls = [0u16; 128];
+            let clen = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(fg, &mut cls);
+            if clen > 0 {
+                let cname = String::from_utf16_lossy(&cls[..clen as usize]);
+                if cname.contains("ScreenClipping")
+                    || cname.contains("Snipping")
+                    || cname == "Windows.UI.Core.CoreWindow"
+                    || cname == "XamlExplorerHostIslandWindow"
+                    || cname == "Microsoft-Windows-SnippingTool"
+                {
+                    return;
+                }
+            }
+        }
+        if menu_vis {
+            return;
+        }
+
         let mut cur = GetWindow(h_island, GW_HWNDPREV).unwrap_or_default();
         let mut covered_by_visible_external = false;
         let mut steps = 0;
         while !cur.is_invalid() && steps < 48 {
-            if cur != h_player && cur != h_studio && IsWindowVisible(cur).as_bool() {
+            if cur != h_player && cur != h_studio && cur != h_menu && IsWindowVisible(cur).as_bool()
+            {
+                let mut cls = [0u16; 128];
+                let clen = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(cur, &mut cls);
+                let cname = if clen > 0 {
+                    String::from_utf16_lossy(&cls[..clen as usize])
+                } else {
+                    String::new()
+                };
+                if cname.contains("ScreenClipping")
+                    || cname.contains("Snipping")
+                    || cname == "Windows.UI.Core.CoreWindow"
+                {
+                    return;
+                }
                 covered_by_visible_external = true;
                 break;
             }
@@ -1109,9 +1153,14 @@ unsafe extern "system" fn island_wnd_proc(
                         );
                     }
                     if app.cfg.hide_in_fullscreen && app.player_mode != PlayerMode::Fullscreen {
-                        let is_fs = SHQueryUserNotificationState()
+                        let fs_state = SHQueryUserNotificationState()
                             .map(|st| st == QUNS_RUNNING_D3D_FULL_SCREEN || st == QUNS_BUSY)
                             .unwrap_or(false);
+                        let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+                        let same_mon = !fg.is_invalid()
+                            && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+                                == MonitorFromWindow(app.hwnd_island, MONITOR_DEFAULTTONEAREST);
+                        let is_fs = fs_state && same_mon;
                         if is_fs != app.hidden_by_fs {
                             app.hidden_by_fs = is_fs;
                             HIDDEN_BY_FS_FLAG.store(is_fs, Ordering::Relaxed);
@@ -1121,6 +1170,25 @@ unsafe extern "system" fn island_wnd_proc(
                         app.hidden_by_fs = false;
                         HIDDEN_BY_FS_FLAG.store(false, Ordering::Relaxed);
                         show_change = Some(true);
+                    }
+                    // Reliable fallback: auto-close Popup if foreground focus moved to another window
+                    if app.player_mode == PlayerMode::Popup
+                        && app.player_renderer.open_spring.value > 0.65
+                    {
+                        let suppressed = app
+                            .suppress_popup_close_until
+                            .map(|t| Instant::now() < t)
+                            .unwrap_or(false);
+                        if !suppressed {
+                            let fg =
+                                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+                            if fg != app.hwnd_player
+                                && fg != app.hwnd_island
+                                && fg != app.hwnd_studio
+                            {
+                                post_player_mode(app.hwnd_island, PlayerMode::Hidden);
+                            }
+                        }
                     }
                     // Only hide the whole island HWND when no media AND VPN button is disabled;
                     // if VPN is enabled, render.rs hides only the media capsule while keeping VPN visible!

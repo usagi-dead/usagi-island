@@ -1014,9 +1014,14 @@ impl SettingsStudioRenderer {
                             StudioControl::ToggleHideNoMedia,
                         ),
                         (
-                            "Всегда поверх RustyFiles / Скрывать в играх",
+                            "Всегда поверх RustyFiles",
                             cfg.force_topmost,
                             StudioControl::ToggleForceTopmost,
+                        ),
+                        (
+                            "Скрывать в полноэкранных играх",
+                            cfg.hide_in_fullscreen,
+                            StudioControl::ToggleFsHide,
                         ),
                         (
                             "Автозапуск вместе с Windows",
