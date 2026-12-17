@@ -155,6 +155,20 @@ fn parse_mm_ss(s: &str) -> Option<f64> {
     None
 }
 
+thread_local! {
+    static CACHED_UIA: std::cell::RefCell<Option<IUIAutomation>> = const { std::cell::RefCell::new(None) };
+}
+
+unsafe fn get_uia() -> Option<IUIAutomation> {
+    CACHED_UIA.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        if opt.is_none() {
+            *opt = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+        }
+        opt.clone()
+    })
+}
+
 /// Reads `(elapsed_secs, duration_secs)` from SoundCloud Desktop / Yandex Music Desktop UIAutomation text controls
 pub fn query_desktop_timeline(kind: DesktopPlayerKind) -> Option<(f64, f64)> {
     if kind == DesktopPlayerKind::Other {
@@ -162,8 +176,7 @@ pub fn query_desktop_timeline(kind: DesktopPlayerKind) -> Option<(f64, f64)> {
     }
     let hwnd = find_player_window(kind)?;
     unsafe {
-        let uia: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let uia = get_uia()?;
         let root = uia.ElementFromHandle(hwnd).ok()?;
         let cond = uia
             .CreatePropertyCondition(
@@ -487,8 +500,7 @@ pub fn query_desktop_playback_modes(kind: DesktopPlayerKind) -> Option<(bool, u8
     }
     let hwnd = find_player_window(kind)?;
     unsafe {
-        let uia: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let uia = get_uia()?;
         let root = uia.ElementFromHandle(hwnd).ok()?;
 
         match kind {
@@ -568,9 +580,7 @@ pub fn invoke_desktop_control(kind: DesktopPlayerKind, is_shuffle: bool) -> bool
     };
 
     unsafe {
-        let Ok(uia) =
-            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-        else {
+        let Some(uia) = get_uia() else {
             return false;
         };
         let Ok(root) = uia.ElementFromHandle(hwnd) else {

@@ -466,31 +466,41 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
     let mut cover_ver: u64 = 0;
     let mut last_uia_poll = Instant::now() - Duration::from_secs(5);
     let mut last_modes_poll = Instant::now() - Duration::from_secs(5);
+    let mut last_vol_poll = Instant::now() - Duration::from_secs(5);
     let mut preferred_app: Option<String> = None;
+    let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
 
     loop {
-        let mgr = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-            .and_then(|op| op.get())
-        {
-            Ok(m) => m,
-            Err(_) => {
-                thread::sleep(Duration::from_secs(2));
-                continue;
+        if cached_mgr.is_none() {
+            match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                .and_then(|op| op.get())
+            {
+                Ok(m) => cached_mgr = Some(m),
+                Err(_) => {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
             }
-        };
+        }
+        let mgr = cached_mgr.as_ref().unwrap();
 
         while let Ok(cmd) = cmd_rx.try_recv() {
-            dispatch_cmd(&mgr, &state, &mut preferred_app, cmd);
+            dispatch_cmd(mgr, &state, &mut preferred_app, cmd);
         }
 
         if let Some((session, sess_idx, sess_cnt)) =
-            pick_session_with_override(&mgr, preferred_app.as_deref())
+            pick_session_with_override(mgr, preferred_app.as_deref())
         {
             let app_id = session
                 .SourceAppUserModelId()
                 .map(|h| h.to_string())
                 .unwrap_or_default();
-            let app_vol = query_or_set_app_volume(&app_id, None);
+            let app_vol = if last_vol_poll.elapsed() >= Duration::from_millis(2000) {
+                last_vol_poll = Instant::now();
+                query_or_set_app_volume(&app_id, None)
+            } else {
+                None
+            };
             let kind = detect_player_kind(&app_id);
 
             let (is_playing, smtc_shuffle, smtc_repeat) = match session.GetPlaybackInfo() {
@@ -543,7 +553,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
 
             let mut live_modes: Option<(bool, u8)> = None;
             if kind != DesktopPlayerKind::Other
-                && last_modes_poll.elapsed() >= Duration::from_millis(750)
+                && last_modes_poll.elapsed() >= Duration::from_millis(2500)
             {
                 last_modes_poll = Instant::now();
                 live_modes = query_desktop_playback_modes(kind);
@@ -551,7 +561,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let mut got_uia_timeline = false;
             if dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other
-                && last_uia_poll.elapsed() >= Duration::from_millis(900)
+                && last_uia_poll.elapsed() >= Duration::from_millis(2000)
             {
                 last_uia_poll = Instant::now();
                 if let Some((u_pos, u_dur)) = query_desktop_timeline(kind) {
@@ -690,7 +700,10 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
         }
 
         if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(320)) {
-            dispatch_cmd(&mgr, &state, &mut preferred_app, cmd);
+            dispatch_cmd(mgr, &state, &mut preferred_app, cmd);
+            while let Ok(more) = cmd_rx.try_recv() {
+                dispatch_cmd(mgr, &state, &mut preferred_app, more);
+            }
         }
     }
 }

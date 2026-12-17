@@ -62,6 +62,10 @@ fn app_matches_process(source_app_id: &str, proc_name: &str) -> bool {
     }
 }
 
+thread_local! {
+    static CACHED_ENUM: std::cell::RefCell<Option<IMMDeviceEnumerator>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Gets or sets the WASAPI per-application volume (`0.0..=1.0`) for the active SMTC app
 /// (works natively for SoundCloud Desktop, Yandex Music Desktop, Firefox, Chrome, Spotify, etc.).
 pub fn query_or_set_app_volume(source_app_id: &str, set_vol: Option<f32>) -> Option<f32> {
@@ -69,8 +73,13 @@ pub fn query_or_set_app_volume(source_app_id: &str, set_vol: Option<f32>) -> Opt
         return None;
     }
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let enumerator: IMMDeviceEnumerator = CACHED_ENUM.with(|cell| {
+            let mut opt = cell.borrow_mut();
+            if opt.is_none() {
+                *opt = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+            }
+            opt.clone()
+        })?;
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
         let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
         let list = mgr.GetSessionEnumerator().ok()?;
