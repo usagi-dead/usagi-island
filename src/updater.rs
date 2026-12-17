@@ -187,18 +187,21 @@ pub fn spawn_install_update(
 
         let script = format!(
             "@echo off\r\n\
-             timeout /t 1 /nobreak >nul\r\n\
+             set \"SRC={}\"\r\n\
+             set \"DST={}\"\r\n\
+             set /a tries=0\r\n\
              :retry\r\n\
-             move /y \"{}\" \"{}\" >nul 2>&1\r\n\
+             ping -n 2 127.0.0.1 >nul\r\n\
+             copy /y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n\
              if errorlevel 1 (\r\n\
-                 timeout /t 1 /nobreak >nul\r\n\
-                 goto retry\r\n\
+                 set /a tries+=1\r\n\
+                 if %tries% lss 15 goto retry\r\n\
              )\r\n\
-             start \"\" \"{}\"\r\n\
-             del \"%~f0\"\r\n",
+             del /f /q \"%SRC%\" >nul 2>&1\r\n\
+             start \"\" \"%DST%\"\r\n\
+             del /f /q \"%~f0\" >nul 2>&1\r\n",
             new_exe.to_string_lossy(),
             cur_exe.to_string_lossy(),
-            cur_exe.to_string_lossy()
         );
 
         if std::fs::write(&helper_cmd, script).is_err() {
