@@ -85,7 +85,8 @@ pub fn query_or_set_app_volume(source_app_id: &str, set_vol: Option<f32>) -> Opt
         let list = mgr.GetSessionEnumerator().ok()?;
         let count = list.GetCount().ok()?;
 
-        let mut last_vol: Option<f32> = None;
+        let mut active_vol: Option<f32> = None;
+        let mut fallback_vol: Option<f32> = None;
         for i in 0..count {
             let Ok(ctrl) = list.GetSession(i) else { continue };
             let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
@@ -96,14 +97,26 @@ pub fn query_or_set_app_volume(source_app_id: &str, set_vol: Option<f32>) -> Opt
             if app_matches_process(source_app_id, &pname) {
                 if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
                     if let Some(target) = set_vol {
-                        let _ = vol.SetMasterVolume(target.clamp(0.0, 1.0), std::ptr::null());
-                        last_vol = Some(target.clamp(0.0, 1.0));
+                        let clamped = target.clamp(0.0, 1.0);
+                        let _ = vol.SetMasterVolume(clamped, std::ptr::null());
+                        active_vol = Some(clamped);
                     } else if let Ok(cur) = vol.GetMasterVolume() {
-                        last_vol = Some(cur.clamp(0.0, 1.0));
+                        let clamped = cur.clamp(0.0, 1.0);
+                        let is_active = ctrl
+                            .GetState()
+                            .map(|st| {
+                                st == windows::Win32::Media::Audio::AudioSessionStateActive
+                            })
+                            .unwrap_or(false);
+                        if is_active {
+                            active_vol = Some(clamped);
+                        } else if fallback_vol.is_none() {
+                            fallback_vol = Some(clamped);
+                        }
                     }
                 }
             }
         }
-        last_vol
+        active_vol.or(fallback_vol)
     }
 }
