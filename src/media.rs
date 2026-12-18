@@ -463,6 +463,9 @@ fn dispatch_cmd(
 
 fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand>) {
     let mut last_track_key = String::new();
+    let mut last_track_change = Instant::now() - Duration::from_secs(10);
+    let mut last_cover_recheck = Instant::now() - Duration::from_secs(10);
+    let mut last_smtc_cover: Option<Vec<u8>> = None;
     let mut cover_ver: u64 = 0;
     let mut last_uia_poll = Instant::now() - Duration::from_secs(5);
     let mut last_modes_poll = Instant::now() - Duration::from_secs(5);
@@ -591,24 +594,32 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let track_key = format!("{}|{}|{}|{}", app_id, title, artist, album);
             let track_changed = track_key != last_track_key;
             let mut new_cover: Option<(Option<Vec<u8>>, [f32; 3], [f32; 3])> = None;
+
+            // SoundCloud & browsers often update SMTC Title/Artist 300-1500ms BEFORE updating Thumbnail.
+            // Re-check the SMTC thumbnail for 5 seconds after a track change so we never stay stuck on the old cover!
+            let should_recheck_thumb = !track_changed
+                && last_track_change.elapsed() < Duration::from_secs(5)
+                && last_cover_recheck.elapsed() >= Duration::from_millis(600);
+
             if track_changed {
                 last_track_key = track_key.clone();
+                last_track_change = Instant::now();
+                last_cover_recheck = Instant::now();
+                let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
+                let is_same_stale = bytes.is_some() && bytes == last_smtc_cover;
+                if !is_same_stale {
+                    last_smtc_cover = bytes.clone();
+                }
                 cover_ver = cover_ver.wrapping_add(1);
-                let mut bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
-                static HD_CACHE: std::sync::OnceLock<
-                    Arc<Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>,
-                > = std::sync::OnceLock::new();
-                let hd_cache = HD_CACHE
-                    .get_or_init(|| Arc::new(Mutex::new(std::collections::HashMap::new())));
-                let cached_hd = hd_cache
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&track_key).cloned().flatten());
-                if let Some(hd) = cached_hd {
-                    bytes = Some(hd);
-                } else if bytes.as_ref().map(|b| b.len()).unwrap_or(0) < 28_000
-                    && !title.trim().is_empty()
-                {
+
+                // Only query iTunes/Deezer fallback when SMTC provides NO thumbnail at all
+                // (never overwrite a real SoundCloud/remix cover with an unrelated search result!)
+                if bytes.is_none() && !title.trim().is_empty() {
+                    static HD_CACHE: std::sync::OnceLock<
+                        Arc<Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>,
+                    > = std::sync::OnceLock::new();
+                    let hd_cache = HD_CACHE
+                        .get_or_init(|| Arc::new(Mutex::new(std::collections::HashMap::new())));
                     let st_ref = Arc::clone(&state);
                     let t_clone = title.clone();
                     let a_clone = artist.clone();
@@ -621,7 +632,10 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                             let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
                                 .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
                             if let Ok(mut g) = st_ref.lock() {
-                                if g.title == t_clone && g.artist == a_clone {
+                                if g.title == t_clone
+                                    && g.artist == a_clone
+                                    && g.cover_bytes.is_none()
+                                {
                                     g.cover_bytes = Some(hd_bytes);
                                     g.cover_version = g.cover_version.wrapping_add(1);
                                     g.accent_rgb = acc_hd;
@@ -636,6 +650,18 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                     .and_then(extract_cover_palette)
                     .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
                 new_cover = Some((bytes, acc, sec));
+            } else if should_recheck_thumb {
+                last_cover_recheck = Instant::now();
+                let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
+                if bytes.is_some() && bytes != last_smtc_cover {
+                    last_smtc_cover = bytes.clone();
+                    cover_ver = cover_ver.wrapping_add(1);
+                    let (acc, sec) = bytes
+                        .as_deref()
+                        .and_then(extract_cover_palette)
+                        .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
+                    new_cover = Some((bytes, acc, sec));
+                }
             }
 
             if let Ok(mut guard) = state.lock() {
