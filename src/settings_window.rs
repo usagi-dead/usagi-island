@@ -13,7 +13,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use crate::config::{
     AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsVisPlacement, FullscreenLayout,
     PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement, PositionMode,
-    TaskbarVisPlacement, VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle,
+    TaskbarVisPlacement, VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
 };
 use crate::render::{color, rect_contains, LayeredSurface};
 use crate::updater::UpdateStatus;
@@ -98,6 +98,10 @@ pub enum StudioControl {
     ToggleForceTopmost,
     ToggleVpn,
     ToggleVpnGreenBg,
+    SetVpnSplitMode(VpnSplitMode),
+    PickVpnConf,
+    AddVpnSplitApp,
+    RemoveVpnSplitApp(usize),
     ToggleFsHide,
     ToggleHotkeys,
     RecordHotkey(HotkeySlot),
@@ -174,8 +178,16 @@ impl SettingsStudioRenderer {
             11.5,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            true,
+            false,
         )?;
+        unsafe {
+            let _ = desc_fmt.SetWordWrapping(
+                windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP,
+            );
+            let _ = desc_fmt.SetParagraphAlignment(
+                windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            );
+        }
         let val_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
             12.0,
@@ -674,13 +686,31 @@ impl SettingsStudioRenderer {
                 *y_pos += 26.0;
             };
 
+            let measure_desc_h = |desc: &str, max_w: f32| -> f32 {
+                let w_str: Vec<u16> = desc.encode_utf16().collect();
+                if let Ok(layout) = self.surface.dwrite_factory.CreateTextLayout(
+                    &w_str,
+                    &self.desc_fmt,
+                    max_w.max(60.0),
+                    200.0,
+                ) {
+                    let mut m = std::mem::zeroed();
+                    if layout.GetMetrics(&mut m).is_ok() {
+                        return m.height.max(15.0);
+                    }
+                }
+                16.0
+            };
+
             let draw_toggle_card = |y_pos: &mut f32,
                                     title: &str,
                                     desc: &str,
                                     active: bool,
                                     ctrl: StudioControl,
                                     ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
-                let h = 58.0f32;
+                let text_w = (pw - 16.0 - 16.0 - 40.0 - 52.0).max(80.0);
+                let desc_h = measure_desc_h(desc, text_w);
+                let h = (33.0 + desc_h + 13.0).max(60.0);
                 let rc = D2D_RECT_F {
                     left: px,
                     top: *y_pos,
@@ -977,7 +1007,9 @@ impl SettingsStudioRenderer {
                                         current: &str,
                                         items: Vec<(&'static str, bool, StudioControl)>,
                                         ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
-                let h = 58.0f32;
+                let text_w = (pw - 16.0 - 14.0 - 214.0 - 12.0).max(80.0);
+                let desc_h = measure_desc_h(desc, text_w);
+                let h = (33.0 + desc_h + 13.0).max(60.0);
                 let rc = D2D_RECT_F {
                     left: px,
                     top: *y_pos,
@@ -1692,6 +1724,333 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleVpnGreenBg,
                         &mut self.controls,
                     );
+
+                    draw_sec(&mut y, "Раздельное туннелирование (WireSock)");
+
+                    // Pick .conf file card directly from Settings UI (no need to edit config.json!)
+                    {
+                        let conf_desc = if cfg.vpn_conf_path.trim().is_empty() {
+                            "Не выбран (автопоиск WireGuard). Для WireSock выберите обычный .conf файл".to_string()
+                        } else {
+                            cfg.vpn_conf_path.clone()
+                        };
+                        let text_w = (pw - 16.0 - 14.0 - 130.0 - 12.0).max(80.0);
+                        let desc_h = measure_desc_h(&conf_desc, text_w);
+                        let ch = (33.0 + desc_h + 13.0).max(60.0);
+                        let crc = D2D_RECT_F {
+                            left: px,
+                            top: y,
+                            right: px + pw,
+                            bottom: y + ch,
+                        };
+                        if let Some(ref b) = card_bg_b {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: crc,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                b,
+                            );
+                        }
+                        if let Some(ref br) = card_br_b {
+                            rt.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: crc,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                br,
+                                1.0,
+                                None,
+                            );
+                        }
+                        let btn_cy = crc.top + ch * 0.5;
+                        let btn_rc = D2D_RECT_F {
+                            left: crc.right - 144.0,
+                            top: btn_cy - 15.0,
+                            right: crc.right - 14.0,
+                            bottom: btn_cy + 15.0,
+                        };
+                        if let Some(ref tb) = title_b {
+                            let tw: Vec<u16> = "Конфиг туннеля (.conf)".encode_utf16().collect();
+                            rt.DrawText(
+                                &tw,
+                                &self.lbl_fmt,
+                                &D2D_RECT_F {
+                                    left: crc.left + 16.0,
+                                    top: crc.top + 11.0,
+                                    right: btn_rc.left - 12.0,
+                                    bottom: crc.top + 30.0,
+                                },
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        if let Some(ref db) = desc_b {
+                            let conf_desc = if cfg.vpn_conf_path.trim().is_empty() {
+                                "Не выбран (автопоиск WireGuard). Для WireSock выберите обычный .conf файл".to_string()
+                            } else {
+                                cfg.vpn_conf_path.clone()
+                            };
+                            let dw: Vec<u16> = conf_desc.encode_utf16().collect();
+                            rt.DrawText(
+                                &dw,
+                                &self.desc_fmt,
+                                &D2D_RECT_F {
+                                    left: crc.left + 16.0,
+                                    top: crc.top + 31.0,
+                                    right: btn_rc.left - 12.0,
+                                    bottom: crc.bottom - 6.0,
+                                },
+                                db,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        let bhov = is_hov(btn_rc);
+                        if let Ok(bb) = rt.CreateSolidColorBrush(
+                            &if bhov {
+                                color(0.24, 0.24, 0.26, 0.99)
+                            } else {
+                                color(0.18, 0.18, 0.20, 0.99)
+                            },
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: btn_rc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                &bb,
+                            );
+                        }
+                        if let Some(ref br) = card_br_b {
+                            rt.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: btn_rc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                br,
+                                1.0,
+                                None,
+                            );
+                        }
+                        if let Some(ref tb) = title_b {
+                            let bw: Vec<u16> = "Выбрать .conf".encode_utf16().collect();
+                            rt.DrawText(
+                                &bw,
+                                &self.chip_fmt,
+                                &btn_rc,
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        self.controls.push((btn_rc, StudioControl::PickVpnConf));
+                        y += ch + 6.0;
+                    }
+                    let sm_items: Vec<(&'static str, bool, StudioControl)> = VpnSplitMode::ALL
+                        .iter()
+                        .copied()
+                        .map(|sm| {
+                            (
+                                sm.label(),
+                                cfg.vpn_split_mode == sm,
+                                StudioControl::SetVpnSplitMode(sm),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        42,
+                        "Режим раздельного туннелирования",
+                        "Требуется установленный WireSock VPN Client и обычный .conf (DisallowedApps / AllowedApps)",
+                        cfg.vpn_split_mode.label(),
+                        sm_items,
+                        &mut self.controls,
+                    );
+
+                    if cfg.vpn_split_mode != VpnSplitMode::Off {
+                        let rows = ((cfg.vpn_split_apps.len() + 2) / 3).max(1);
+                        let card_h = 56.0 + rows as f32 * 36.0 + 12.0;
+                        let card_rc = D2D_RECT_F {
+                            left: px,
+                            top: y,
+                            right: px + pw,
+                            bottom: y + card_h,
+                        };
+                        if let Some(ref b) = card_bg_b {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: card_rc,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                b,
+                            );
+                        }
+                        if let Some(ref br) = card_br_b {
+                            rt.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: card_rc,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                br,
+                                1.0,
+                                None,
+                            );
+                        }
+                        if let Some(ref tb) = title_b {
+                            let tw: Vec<u16> = "Список приложений (.exe)".encode_utf16().collect();
+                            rt.DrawText(
+                                &tw,
+                                &self.lbl_fmt,
+                                &D2D_RECT_F {
+                                    left: card_rc.left + 16.0,
+                                    top: card_rc.top + 11.0,
+                                    right: card_rc.right - 160.0,
+                                    bottom: card_rc.top + 30.0,
+                                },
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        if let Some(ref db) = desc_b {
+                            let hint = if cfg.vpn_split_apps.is_empty() {
+                                "Список пуст — нажмите «+ Добавить .exe» справа"
+                            } else {
+                                "Кликните по приложению ниже, чтобы удалить его из списка"
+                            };
+                            let dw: Vec<u16> = hint.encode_utf16().collect();
+                            rt.DrawText(
+                                &dw,
+                                &self.desc_fmt,
+                                &D2D_RECT_F {
+                                    left: card_rc.left + 16.0,
+                                    top: card_rc.top + 31.0,
+                                    right: card_rc.right - 160.0,
+                                    bottom: card_rc.top + 48.0,
+                                },
+                                db,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        let add_rc = D2D_RECT_F {
+                            left: card_rc.right - 144.0,
+                            top: card_rc.top + 13.0,
+                            right: card_rc.right - 14.0,
+                            bottom: card_rc.top + 41.0,
+                        };
+                        let ahov = is_hov(add_rc);
+                        if let Ok(ab) = rt.CreateSolidColorBrush(
+                            &if ahov {
+                                color(acc[0], acc[1], acc[2], 0.34)
+                            } else {
+                                color(acc[0], acc[1], acc[2], 0.22)
+                            },
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: add_rc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                &ab,
+                            );
+                        }
+                        if let Ok(abr) =
+                            rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.78), None)
+                        {
+                            rt.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: add_rc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                &abr,
+                                1.0,
+                                None,
+                            );
+                        }
+                        if let Some(ref tb) = title_b {
+                            let aw: Vec<u16> = "+ Добавить .exe".encode_utf16().collect();
+                            rt.DrawText(
+                                &aw,
+                                &self.chip_fmt,
+                                &add_rc,
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        self.controls.push((add_rc, StudioControl::AddVpnSplitApp));
+
+                        let chip_w = (pw - 32.0 - 16.0) / 3.0;
+                        for (idx, app_name) in cfg.vpn_split_apps.iter().enumerate() {
+                            let r = idx / 3;
+                            let c = idx % 3;
+                            let cx0 = card_rc.left + 16.0 + c as f32 * (chip_w + 8.0);
+                            let cy0 = card_rc.top + 56.0 + r as f32 * 36.0;
+                            let crc = D2D_RECT_F {
+                                left: cx0,
+                                top: cy0,
+                                right: cx0 + chip_w,
+                                bottom: cy0 + 28.0,
+                            };
+                            let chov = is_hov(crc);
+                            if let Ok(cb) = rt.CreateSolidColorBrush(
+                                &if chov {
+                                    color(0.90, 0.28, 0.32, 0.25)
+                                } else {
+                                    color(0.18, 0.18, 0.20, 0.99)
+                                },
+                                None,
+                            ) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: crc,
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    },
+                                    &cb,
+                                );
+                            }
+                            if let Some(ref br) = card_br_b {
+                                rt.DrawRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: crc,
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    },
+                                    br,
+                                    1.0,
+                                    None,
+                                );
+                            }
+                            if let Some(ref tb) = title_b {
+                                let lw: Vec<u16> = format!("{}  ×", app_name).encode_utf16().collect();
+                                rt.DrawText(
+                                    &lw,
+                                    &self.chip_fmt,
+                                    &crc,
+                                    tb,
+                                    Default::default(),
+                                    Default::default(),
+                                );
+                            }
+                            self.controls
+                                .push((crc, StudioControl::RemoveVpnSplitApp(idx)));
+                        }
+                        y += card_h + 8.0;
+                    }
                 }
                 5 => {
                     // ==================== TAB 5: СОЧЕТАНИЯ КЛАВИШ ====================

@@ -88,6 +88,30 @@ pub enum CapsuleLayout {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum VpnSplitMode {
+    Off,
+    ExcludeApps,
+    IncludeApps,
+}
+
+impl VpnSplitMode {
+    pub const ALL: [VpnSplitMode; 3] = [
+        VpnSplitMode::Off,
+        VpnSplitMode::ExcludeApps,
+        VpnSplitMode::IncludeApps,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VpnSplitMode::Off => "Выкл (весь трафик)",
+            VpnSplitMode::ExcludeApps => "Исключить приложения",
+            VpnSplitMode::IncludeApps => "Только выбранные",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum VpnBadgeStyle {
     FullBadge,
     IconText,
@@ -473,6 +497,9 @@ pub struct AppConfig {
     pub vpn_exe_path: String,
     pub vpn_conf_path: String,
     pub vpn_tunnel_name: String,
+    pub vpn_split_mode: VpnSplitMode,
+    pub vpn_split_apps: Vec<String>,
+    pub wiresock_exe_path: String,
 }
 
 impl Default for AppConfig {
@@ -557,6 +584,10 @@ impl Default for AppConfig {
             vpn_exe_path: r"C:\Program Files\WireGuard\wireguard.exe".to_string(),
             vpn_conf_path: String::new(),
             vpn_tunnel_name: String::new(),
+            vpn_split_mode: VpnSplitMode::Off,
+            vpn_split_apps: Vec::new(),
+            wiresock_exe_path: r"C:\Program Files\WireSock VPN Client\bin\wiresock-client.exe"
+                .to_string(),
         }
     }
 }

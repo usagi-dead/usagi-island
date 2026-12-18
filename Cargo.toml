@@ -1,6 +1,6 @@
 [package]
 name = "usagi-island"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "Standalone Immersive Media & VPN Island for Windows 11 / RustyFiles"
 authors = ["usagi"]
@@ -32,6 +32,7 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Services",
     "Win32_System_SystemInformation",
+    "Win32_Security",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

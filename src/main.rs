@@ -1435,8 +1435,8 @@ unsafe extern "system" fn island_wnd_proc(
                         HitZone::Vpn => {
                             let exe = app.cfg.vpn_exe_path.clone();
                             let conf = app.cfg.vpn_conf_path.clone();
-                            let name = app.cfg.vpn_tunnel_name.clone();
-                            std::thread::spawn(move || vpn::toggle_vpn(&exe, &conf, &name));
+                            let cfg_clone = app.cfg.clone();
+                            std::thread::spawn(move || vpn::toggle_vpn_with_cfg(&cfg_clone));
                         }
                         HitZone::None => {}
                     }
@@ -2166,6 +2166,52 @@ unsafe extern "system" fn studio_wnd_proc(
                             Some(id)
                         };
                     }
+                    StudioControl::SetVpnSplitMode(sm) => {
+                        app.cfg.vpn_split_mode = sm;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::PickVpnConf => {
+                        use std::os::windows::process::CommandExt;
+                        let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'WireGuard Config (*.conf)|*.conf|All files (*.*)|*.*'; $d.Title = 'Выберите .conf файл туннеля'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+                        if let Ok(out) = std::process::Command::new("powershell.exe")
+                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+                            .creation_flags(0x08000000)
+                            .output()
+                        {
+                            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if !picked.is_empty() {
+                                app.cfg.vpn_conf_path = picked;
+                                let _ = app.cfg.save();
+                            }
+                        }
+                    }
+                    StudioControl::RemoveVpnSplitApp(idx) => {
+                        if idx < app.cfg.vpn_split_apps.len() {
+                            app.cfg.vpn_split_apps.remove(idx);
+                            let _ = app.cfg.save();
+                        }
+                    }
+                    StudioControl::AddVpnSplitApp => {
+                        use std::os::windows::process::CommandExt;
+                        let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Executables (*.exe)|*.exe'; $d.Title = 'Выберите приложение для раздельного туннелирования'; if ($d.ShowDialog() -eq 'OK') { [System.IO.Path]::GetFileName($d.FileName) }";
+                        if let Ok(out) = std::process::Command::new("powershell.exe")
+                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+                            .creation_flags(0x08000000)
+                            .output()
+                        {
+                            let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if !picked.is_empty()
+                                && !app
+                                    .cfg
+                                    .vpn_split_apps
+                                    .iter()
+                                    .any(|a| a.eq_ignore_ascii_case(&picked))
+                            {
+                                app.cfg.vpn_split_apps.push(picked);
+                                let _ = app.cfg.save();
+                            }
+                        }
+                    }
                     _ => {}
                 }
             });
@@ -2332,8 +2378,8 @@ unsafe extern "system" fn menu_wnd_proc(
                     MenuAction::ToggleVpn => {
                         let exe = app.cfg.vpn_exe_path.clone();
                         let conf = app.cfg.vpn_conf_path.clone();
-                        let name = app.cfg.vpn_tunnel_name.clone();
-                        std::thread::spawn(move || vpn::toggle_vpn(&exe, &conf, &name));
+                        let cfg_clone = app.cfg.clone();
+                        std::thread::spawn(move || vpn::toggle_vpn_with_cfg(&cfg_clone));
                     }
                     _ => {}
                 }
@@ -2365,6 +2411,19 @@ unsafe extern "system" fn menu_wnd_proc(
 
 fn main() {
     unsafe {
+        // Prevent launching multiple overlapping instances of Usagi Island
+        let _single_instance_mutex =
+            windows::Win32::System::Threading::CreateMutexW(
+                None,
+                true,
+                w!("Local\\UsagiIsland_SingleInstance_Mutex"),
+            );
+        if windows::Win32::Foundation::GetLastError()
+            == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
+        {
+            return;
+        }
+
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hinst = GetModuleHandleW(None).unwrap_or_default();

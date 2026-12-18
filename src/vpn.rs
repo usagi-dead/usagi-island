@@ -1,7 +1,11 @@
+use crate::config::{AppConfig, VpnSplitMode};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+static WIRESOCK_CHILD: Mutex<Option<Child>> = Mutex::new(None);
 use windows::core::PCWSTR;
 use windows::Win32::System::Services::{
     CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
@@ -150,7 +154,147 @@ pub fn resolve_tunnel_name(conf_path: &str, explicit_name: &str) -> String {
     String::new()
 }
 
+pub fn resolve_wiresock_exe(configured: &str) -> Option<String> {
+    let candidates = [
+        configured.trim(),
+        r"C:\Program Files\WireSock Secure Connect\command-line\wiresock-connect-cli.exe",
+        r"C:\Program Files\WireSock VPN Client\bin\wiresock-client.exe",
+        r"C:\Program Files (x86)\WireSock Secure Connect\command-line\wiresock-connect-cli.exe",
+    ];
+    for c in candidates {
+        if !c.is_empty() && Path::new(c).exists() {
+            return Some(c.to_string());
+        }
+    }
+    None
+}
+
+pub fn is_wiresock_running() -> bool {
+    if let Some(cli) = resolve_wiresock_exe("") {
+        if cli.to_ascii_lowercase().contains("wiresock-connect-cli") {
+            if let Ok(out) = Command::new(&cli)
+                .arg("status")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                // Connected output always contains ASCII profile name or external IPv4 (e.g. "usagi_split" / "213.165.32.48"),
+                // while disconnected ("Нет подключения" / "Not connected") has neither — 100% immune to CP866 encoding!
+                let txt = String::from_utf8_lossy(&out.stdout);
+                return txt.contains("usagi_split")
+                    || txt.contains("IP")
+                    || txt.bytes().filter(|&b| b == b'.').count() >= 3;
+            }
+        }
+    }
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq wiresock-client.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("wiresock-client.exe")
+        })
+        .unwrap_or(false)
+}
+
+fn build_wiresock_conf(orig_conf: &Path, mode: VpnSplitMode, apps: &[String]) -> Option<PathBuf> {
+    let raw = fs::read_to_string(orig_conf).ok()?;
+    let key = match mode {
+        VpnSplitMode::ExcludeApps => Some("DisallowedApps"),
+        VpnSplitMode::IncludeApps => Some("AllowedApps"),
+        VpnSplitMode::Off => None,
+    };
+    let list = apps
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut out = String::with_capacity(raw.len() + list.len() + 64);
+    let mut inserted = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("disallowedapps") || low.starts_with("allowedapps") {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+        if !inserted && low == "[peer]" {
+            if let Some(k) = key {
+                if !list.is_empty() {
+                    out.push_str(&format!("{} = {}\r\n", k, list));
+                }
+            }
+            inserted = true;
+        }
+    }
+    if !inserted {
+        if let Some(k) = key {
+            if !list.is_empty() {
+                out.push_str(&format!("\r\n{} = {}\r\n", k, list));
+            }
+        }
+    }
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let dir = base.join("UsagiIsland");
+    let _ = fs::create_dir_all(&dir);
+    let dst = dir.join("usagi_split.conf");
+    fs::write(&dst, out).ok()?;
+    Some(dst)
+}
+
+pub fn toggle_vpn_with_cfg(cfg: &AppConfig) {
+    // Unified WireSock Secure Connect backend (works for BOTH full VPN and Split Tunneling, zero UAC!)
+    if let Some(ws_cli) = resolve_wiresock_exe(&cfg.wiresock_exe_path) {
+        if ws_cli.to_ascii_lowercase().contains("wiresock-connect-cli") {
+            if is_wiresock_running() {
+                let _ = Command::new(&ws_cli)
+                    .arg("disconnect")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+                return;
+            }
+            if let Some(orig) = resolve_vpn_conf(&cfg.vpn_conf_path) {
+                if orig.to_string_lossy().to_ascii_lowercase().ends_with(".conf") {
+                    if let Some(active_conf) =
+                        build_wiresock_conf(&orig, cfg.vpn_split_mode, &cfg.vpn_split_apps)
+                    {
+                        // WireSockConnect.exe tray GUI has a bug where it disconnects CLI-initiated tunnels 300ms after connect.
+                        // Closing only the tray GUI leaves WireSockConnectService running cleanly in the background!
+                        let _ = Command::new("taskkill.exe")
+                            .args(["/IM", "WireSockConnect.exe", "/F"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                        let _ = Command::new(&ws_cli)
+                            .args(["delete", "usagi_split"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                        let _ = Command::new(&ws_cli)
+                            .args(["import", &active_conf.to_string_lossy()])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                        let _ = Command::new(&ws_cli)
+                            .args(["connect", "usagi_split", "-exit"])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    toggle_vpn(&cfg.vpn_exe_path, &cfg.vpn_conf_path, &cfg.vpn_tunnel_name);
+}
+
 pub fn is_vpn_connected(conf_path: &str, explicit_name: &str) -> bool {
+    if is_wiresock_running() {
+        return true;
+    }
     let name = resolve_tunnel_name(conf_path, explicit_name);
     if name.is_empty() {
         return any_wg_service_running();
