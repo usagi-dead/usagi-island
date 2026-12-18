@@ -298,6 +298,100 @@ impl VectorIcons {
         }
     }
 
+    /// Minimalist vector speaker icon (with subtle sound waves) for the volume slider
+    pub unsafe fn draw_speaker(
+        &self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1DCRenderTarget,
+        bounds: D2D_RECT_F,
+        size: f32,
+        col: D2D1_COLOR_F,
+    ) {
+        let Ok(brush) = rt.CreateSolidColorBrush(&col, None) else {
+            return;
+        };
+        let s = size / 24.0;
+        let sw = (1.6 * s).max(1.1);
+
+        if let Ok(path) = factory.CreatePathGeometry() {
+            if let Ok(sink) = path.Open() {
+                sink.BeginFigure(Self::map(bounds, size, 4.0, 9.5), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLine(Self::map(bounds, size, 8.2, 9.5));
+                sink.AddLine(Self::map(bounds, size, 12.8, 5.5));
+                sink.AddLine(Self::map(bounds, size, 12.8, 18.5));
+                sink.AddLine(Self::map(bounds, size, 8.2, 14.5));
+                sink.AddLine(Self::map(bounds, size, 4.0, 14.5));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let _ = sink.Close();
+                rt.DrawGeometry(&path, &brush, sw, &self.round_stroke);
+            }
+        }
+        // Two gentle sound waves
+        for (ox, dy) in [(16.0, 3.0), (19.0, 5.5)] {
+            if let Ok(path) = factory.CreatePathGeometry() {
+                if let Ok(sink) = path.Open() {
+                    sink.BeginFigure(
+                        Self::map(bounds, size, ox, 12.0 - dy),
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: Self::map(bounds, size, ox + 1.8, 12.0 - dy * 0.4),
+                        point2: Self::map(bounds, size, ox + 1.8, 12.0 + dy * 0.4),
+                        point3: Self::map(bounds, size, ox, 12.0 + dy),
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    let _ = sink.Close();
+                    rt.DrawGeometry(&path, &brush, sw * 0.9, &self.round_stroke);
+                }
+            }
+        }
+    }
+
+    /// Crisp vector source icon (SoundCloud cloud / generic music note) for the source switcher pill
+    pub unsafe fn draw_source_icon(
+        &self,
+        rt: &ID2D1DCRenderTarget,
+        bounds: D2D_RECT_F,
+        size: f32,
+        source_name: &str,
+        col: D2D1_COLOR_F,
+    ) {
+        let Ok(brush) = rt.CreateSolidColorBrush(&col, None) else {
+            return;
+        };
+        let s = size / 24.0;
+        if source_name.eq_ignore_ascii_case("SoundCloud") {
+            // Iconic SoundCloud cloud silhouette (bars on left + rounded cloud on right)
+            for (x, h) in [(3.5, 4.5), (6.0, 7.5), (8.5, 9.5)] {
+                let p0 = Self::map(bounds, size, x, 16.5 - h);
+                let p1 = Self::map(bounds, size, x, 16.5);
+                rt.DrawLine(p0, p1, &brush, (1.5 * s).max(1.1), &self.round_stroke);
+            }
+            // Right cloud body
+            let c_rc = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: Self::map(bounds, size, 10.5, 10.5).x,
+                    top: Self::map(bounds, size, 10.5, 10.5).y,
+                    right: Self::map(bounds, size, 21.5, 17.0).x,
+                    bottom: Self::map(bounds, size, 21.5, 17.0).y,
+                },
+                radiusX: 3.2 * s,
+                radiusY: 3.2 * s,
+            };
+            rt.FillRoundedRectangle(&c_rc, &brush);
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Self::map(bounds, size, 14.5, 11.2),
+                    radiusX: 4.0 * s,
+                    radiusY: 4.0 * s,
+                },
+                &brush,
+            );
+        } else {
+            self.draw_music_note(rt, bounds, size * 0.85, col);
+        }
+    }
+
     /// Vector Expand / Shrink Fullscreen arrows
     pub unsafe fn draw_fullscreen_toggle(
         &self,

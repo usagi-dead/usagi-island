@@ -32,38 +32,86 @@ fn curl_get(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-fn fetch_itunes_hd(query: &str) -> Option<String> {
+fn norm(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_good_match(req_title: &str, req_artist: &str, got_title: &str, got_artist: &str) -> bool {
+    let rt = norm(req_title);
+    let ra = norm(req_artist);
+    let gt = norm(got_title);
+    let ga = norm(got_artist);
+    if rt.is_empty() || gt.is_empty() {
+        return false;
+    }
+    let full_req = if ra.is_empty() {
+        rt.clone()
+    } else {
+        format!("{} {}", ra, rt)
+    };
+    let title_ok = gt.contains(&rt) || rt.contains(&gt) || full_req.contains(&gt);
+    let artist_ok = ra.is_empty()
+        || ga.contains(&ra)
+        || ra.contains(&ga)
+        || full_req.contains(&ga);
+    title_ok && artist_ok
+}
+
+fn fetch_itunes_hd(query: &str, req_title: &str, req_artist: &str) -> Option<String> {
     let url = format!(
-        "https://itunes.apple.com/search?term={}&entity=song&limit=1",
+        "https://itunes.apple.com/search?term={}&entity=song&limit=3",
         url_encode(query)
     );
     let data = curl_get(&url)?;
     let json: serde_json::Value = serde_json::from_slice(&data).ok()?;
-    let art = json
-        .get("results")?
-        .as_array()?
-        .first()?
-        .get("artworkUrl100")?
-        .as_str()?;
-    Some(art.replace("100x100bb", "600x600bb"))
+    for item in json.get("results")?.as_array()? {
+        let gt = item.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+        let ga = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+        if is_good_match(req_title, req_artist, gt, ga) {
+            if let Some(art) = item.get("artworkUrl100").and_then(|v| v.as_str()) {
+                return Some(art.replace("100x100bb", "600x600bb"));
+            }
+        }
+    }
+    None
 }
 
-fn fetch_deezer_hd(query: &str) -> Option<String> {
+fn fetch_deezer_hd(query: &str, req_title: &str, req_artist: &str) -> Option<String> {
     let url = format!(
-        "https://api.deezer.com/search?q={}&limit=1",
+        "https://api.deezer.com/search?q={}&limit=3",
         url_encode(query)
     );
     let data = curl_get(&url)?;
     let json: serde_json::Value = serde_json::from_slice(&data).ok()?;
-    let album = json.get("data")?.as_array()?.first()?.get("album")?;
-    album
-        .get("cover_xl")
-        .or_else(|| album.get("cover_big"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+    for item in json.get("data")?.as_array()? {
+        let gt = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let ga = item
+            .get("artist")
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if is_good_match(req_title, req_artist, gt, ga) {
+            if let Some(album) = item.get("album") {
+                if let Some(u) = album
+                    .get("cover_xl")
+                    .or_else(|| album.get("cover_big"))
+                    .and_then(|v| v.as_str())
+                {
+                    return Some(u.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
-/// Fetches a 500x500 / 600x600 HD cover image in the background for tracks whose SMTC thumbnail is tiny.
+/// Fetches a 600x600 / 1000x1000 HD cover image in the background for tracks whose SMTC thumbnail is tiny.
 pub fn spawn_hd_cover_fetch(
     key: String,
     title: String,
@@ -73,7 +121,11 @@ pub fn spawn_hd_cover_fetch(
 ) {
     {
         let mut map = cache.lock().unwrap();
-        if map.contains_key(&key) {
+        if let Some(existing) = map.get(&key) {
+            if let Some(bytes) = existing.clone() {
+                drop(map);
+                on_ready(key, bytes);
+            }
             return;
         }
         // Mark in-flight so we never duplicate requests for the same track
@@ -92,7 +144,8 @@ pub fn spawn_hd_cover_fetch(
             return;
         }
 
-        let img_url = fetch_itunes_hd(&query).or_else(|| fetch_deezer_hd(&query));
+        let img_url = fetch_itunes_hd(&query, &clean_title, &artist)
+            .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist));
         if let Some(url) = img_url {
             if let Some(bytes) = curl_get(&url) {
                 if bytes.len() > 2048 {

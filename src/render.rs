@@ -563,7 +563,24 @@ pub unsafe fn draw_visualizer(
                     }
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     let _ = sink.Close();
-                    rt.DrawGeometry(&stroke_path, &brush, 1.9, icons.stroke_style());
+                    // Soft luminous bloom pass behind the crisp wave
+                    if let Ok(gb) = rt.CreateSolidColorBrush(
+                        &color(accent[0], accent[1], accent[2], alpha * 0.36),
+                        None,
+                    ) {
+                        rt.DrawGeometry(&stroke_path, &gb, 5.4, icons.stroke_style());
+                    }
+                    if let Ok(sb) = rt.CreateSolidColorBrush(
+                        &color(
+                            (accent[0] + 0.22).min(1.0),
+                            (accent[1] + 0.22).min(1.0),
+                            (accent[2] + 0.22).min(1.0),
+                            (alpha * 1.1).clamp(0.0, 1.0),
+                        ),
+                        None,
+                    ) {
+                        rt.DrawGeometry(&stroke_path, &sb, 1.85, icons.stroke_style());
+                    }
                 }
             }
         }

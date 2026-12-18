@@ -1,9 +1,11 @@
-use windows::core::w;
+use windows::core::{w, Result};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+};
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteTextFormat, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
+    IDWriteTextFormat, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
@@ -14,9 +16,10 @@ use crate::config::{
     TaskbarVisPlacement, VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle,
 };
 use crate::render::{color, rect_contains, LayeredSurface};
+use crate::updater::UpdateStatus;
 
-pub const STUDIO_DIP_W: i32 = 740;
-pub const STUDIO_DIP_H: i32 = 570;
+pub const STUDIO_DIP_W: i32 = 820;
+pub const STUDIO_DIP_H: i32 = 620;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeySlot {
@@ -37,21 +40,21 @@ pub enum SliderId {
     CapsuleGap,
     OffsetX,
     OffsetY,
-    PopupVisPadding,
-    VisOpacity,
     VisSensitivity,
     VisSmoothing,
-    VisHighFreq,
-    FsCoverSize,
-    FsBassPulse,
+    PopupVisHeight,
+    FsVisHeight,
+    VisOpacity,
     AnimSpeed,
     AnimBounce,
+    FsCoverSize,
+    FsBassPulse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StudioControl {
-    Close,
     DragHeader,
+    Close,
     Tab(usize),
     Preset(VisualStyle),
     SetCapsuleLayout(CapsuleLayout),
@@ -59,22 +62,23 @@ pub enum StudioControl {
     ToggleSwapOrder,
     SetPopupLayout(PopupLayout),
     TogglePopupFluentCard,
-    ToggleShowBorder,
-    Monitor(usize),
-    Anchor(AnchorEdge),
     NudgeOffsetX(i32),
     NudgeOffsetY(i32),
-    ToggleHoverControls,
+    Monitor(usize),
+    SetPosMode(PositionMode),
+    Anchor(AnchorEdge),
     Visualizer(VisualizerMode),
-    VisDir(VisDirection),
     TaskbarVis(TaskbarVisPlacement),
     PopupVis(PopupVisPlacement),
+    VisDir(VisDirection),
+    AnimProfile(AnimationProfile),
     FsLayout(FullscreenLayout),
     FsVisMode(VisualizerMode),
     FsVis(FsVisPlacement),
-    AnimProfile(AnimationProfile),
     Slider(SliderId, D2D_RECT_F),
     ToggleMedia,
+    ToggleShowBorder,
+    ToggleHoverControls,
     ToggleProgress,
     ToggleProgressGlow,
     TogglePopupBlur,
@@ -99,6 +103,7 @@ pub enum StudioControl {
     RecordHotkey(HotkeySlot),
     CheckOrInstallUpdate,
     OpenJson,
+    ToggleSelect(usize),
 }
 
 pub struct SettingsStudioRenderer {
@@ -109,68 +114,79 @@ pub struct SettingsStudioRenderer {
     h1_fmt: IDWriteTextFormat,
     sec_fmt: IDWriteTextFormat,
     lbl_fmt: IDWriteTextFormat,
+    desc_fmt: IDWriteTextFormat,
     val_fmt: IDWriteTextFormat,
     chip_fmt: IDWriteTextFormat,
     pub active_tab: usize,
+    pub open_select: Option<usize>,
+    pub scroll_y: f32,
+    pub max_scroll: f32,
     pub controls: Vec<(D2D_RECT_F, StudioControl)>,
 }
 
 impl SettingsStudioRenderer {
-    pub fn new() -> windows::core::Result<Self> {
+    pub fn new() -> Result<Self> {
         let surface = LayeredSurface::new()?;
         let brand_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            15.5,
-            DWRITE_FONT_WEIGHT_BOLD,
+            18.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            false,
+            true,
         )?;
         let sub_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
             11.0,
-            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            false,
+            true,
         )?;
         let nav_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            12.5,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            13.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             true,
         )?;
         let h1_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            18.0,
-            DWRITE_FONT_WEIGHT_BOLD,
+            22.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            false,
+            true,
         )?;
         let sec_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            10.5,
-            DWRITE_FONT_WEIGHT_BOLD,
+            13.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            false,
+            true,
         )?;
         let lbl_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            12.5,
-            DWRITE_FONT_WEIGHT_MEDIUM,
+            13.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            true,
+        )?;
+        let desc_fmt = surface.make_text_format(
+            w!("Segoe UI Variable Display"),
+            11.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_TEXT_ALIGNMENT_LEADING,
             true,
         )?;
         let val_fmt = surface.make_text_format(
-            w!("Consolas"),
+            w!("Segoe UI Variable Display"),
             12.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
-            false,
+            true,
         )?;
         let chip_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
-            11.5,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            12.5,
+            DWRITE_FONT_WEIGHT_MEDIUM,
             DWRITE_TEXT_ALIGNMENT_CENTER,
             true,
         )?;
@@ -183,9 +199,13 @@ impl SettingsStudioRenderer {
             h1_fmt,
             sec_fmt,
             lbl_fmt,
+            desc_fmt,
             val_fmt,
             chip_fmt,
             active_tab: 0,
+            open_select: None,
+            scroll_y: 0.0,
+            max_scroll: 0.0,
             controls: Vec::new(),
         })
     }
@@ -202,35 +222,35 @@ impl SettingsStudioRenderer {
     pub fn render(
         &mut self,
         hwnd: HWND,
-        win_rect: RECT,
-        scale: f32,
+        wr: RECT,
+        dpi_scale: f32,
         cfg: &AppConfig,
         monitor_count: usize,
-        hover_pt: Option<(f32, f32)>,
+        cursor: Option<(f32, f32)>,
         recording_hk: Option<HotkeySlot>,
-        update_status: &crate::updater::UpdateStatus,
+        update_state: &UpdateStatus,
     ) {
-        let phys_w = (win_rect.right - win_rect.left).max(1);
-        let phys_h = (win_rect.bottom - win_rect.top).max(1);
-        let dip_w = phys_w as f32 / scale;
-        let dip_h = phys_h as f32 / scale;
-
-        if !self.surface.begin(phys_w, phys_h, scale) {
+        let phys_w = (wr.right - wr.left).max(1);
+        let phys_h = (wr.bottom - wr.top).max(1);
+        let dip_w = phys_w as f32 / dpi_scale;
+        let dip_h = phys_h as f32 / dpi_scale;
+        if !self.surface.begin(phys_w, phys_h, dpi_scale) {
             return;
         }
         self.controls.clear();
-        // RustyFiles macOS-on-Windows palette: #1C1C1E surface + #F25C54 coral accent!
-        let acc = [0.949f32, 0.361, 0.329];
-        let is_hov = |r: D2D_RECT_F| -> bool {
-            hover_pt
-                .map(|(hx, hy)| rect_contains(r, hx, hy))
+
+        let is_hov = |rc: D2D_RECT_F| -> bool {
+            cursor
+                .map(|(x, y)| rect_contains(rc, x, y))
                 .unwrap_or(false)
         };
+        let acc = [0.92f32, 0.36, 0.36];
 
         unsafe {
             let rt = &self.surface.rt;
-            let icons = &self.surface.icons;
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
+            // Outer WinUI 3 window (#1C1C1E)
             let win_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -238,15 +258,16 @@ impl SettingsStudioRenderer {
                     right: dip_w - 0.5,
                     bottom: dip_h - 0.5,
                 },
-                radiusX: 18.0,
-                radiusY: 18.0,
+                radiusX: 10.0,
+                radiusY: 10.0,
             };
-            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.110, 0.110, 0.118, 0.98), None) {
+            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.110, 0.110, 0.118, 0.99), None) {
                 rt.FillRoundedRectangle(&win_rr, &bg);
             }
 
-            let side_w = 196.0f32;
-            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.086, 0.086, 0.094, 0.96), None) {
+            // WinUI 3 / RustyFiles NavigationView sidebar (#18181A)
+            let side_w = 214.0f32;
+            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.094, 0.094, 0.102, 0.99), None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -255,18 +276,18 @@ impl SettingsStudioRenderer {
                             right: side_w,
                             bottom: dip_h - 1.0,
                         },
-                        radiusX: 15.0,
-                        radiusY: 15.0,
+                        radiusX: 9.0,
+                        radiusY: 9.0,
                     },
                     &sb,
                 );
             }
-            if let Ok(div) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07), None) {
+            if let Ok(div) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.06), None) {
                 rt.DrawLine(
-                    D2D_POINT_2F { x: side_w, y: 12.0 },
+                    D2D_POINT_2F { x: side_w, y: 1.0 },
                     D2D_POINT_2F {
                         x: side_w,
-                        y: dip_h - 12.0,
+                        y: dip_h - 1.0,
                     },
                     &div,
                     1.0,
@@ -284,8 +305,9 @@ impl SettingsStudioRenderer {
                 StudioControl::DragHeader,
             ));
 
+            // Sidebar Header
             if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, 0.98), None) {
-                let w_str: Vec<u16> = "Usagi Studio".encode_utf16().collect();
+                let w_str: Vec<u16> = "Настройки".encode_utf16().collect();
                 rt.DrawText(
                     &w_str,
                     &self.brand_fmt,
@@ -300,8 +322,8 @@ impl SettingsStudioRenderer {
                     Default::default(),
                 );
             }
-            if let Ok(ab) = rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.90), None) {
-                let w_str: Vec<u16> = format!("Standalone v{}", crate::updater::CURRENT_VERSION)
+            if let Ok(ab) = rt.CreateSolidColorBrush(&color(0.62, 0.65, 0.72, 0.85), None) {
+                let w_str: Vec<u16> = format!("Usagi Island v{}", crate::updater::CURRENT_VERSION)
                     .encode_utf16()
                     .collect();
                 rt.DrawText(
@@ -309,9 +331,9 @@ impl SettingsStudioRenderer {
                     &self.sub_fmt,
                     &D2D_RECT_F {
                         left: 18.0,
-                        top: 36.0,
+                        top: 39.0,
                         right: side_w - 12.0,
-                        bottom: 54.0,
+                        bottom: 55.0,
                     },
                     &ab,
                     Default::default(),
@@ -319,78 +341,80 @@ impl SettingsStudioRenderer {
                 );
             }
 
+            // 7 clean RustyFiles tabs
             let tabs = [
-                "Островок",
-                "Позиция и Экран",
+                "Мини-плеер",
                 "Большой плеер",
                 "Полный экран",
-                "Визуализатор",
-                "Физика, VPN, Хоткеи",
+                "Звук и Анимация",
+                "VPN",
+                "Сочетания клавиш",
+                "Система и Экран",
             ];
             for (idx, t_name) in tabs.iter().enumerate() {
-                let ty = 72.0 + idx as f32 * 38.0;
+                let ty = 68.0 + idx as f32 * 38.0;
                 let trc = D2D_RECT_F {
                     left: 10.0,
                     top: ty,
                     right: side_w - 10.0,
-                    bottom: ty + 33.0,
+                    bottom: ty + 34.0,
                 };
                 let on = self.active_tab == idx;
                 let hov = is_hov(trc);
                 if on || hov {
                     if let Ok(nb) = rt.CreateSolidColorBrush(
                         &if on {
-                            color(1.0, 1.0, 1.0, 0.10)
+                            color(1.0, 1.0, 1.0, 0.075)
                         } else {
-                            color(1.0, 1.0, 1.0, 0.05)
+                            color(1.0, 1.0, 1.0, 0.04)
                         },
                         None,
                     ) {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: trc,
-                                radiusX: 8.0,
-                                radiusY: 8.0,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
                             },
                             &nb,
                         );
                     }
                 }
                 if on {
-                    if let Ok(bar) =
+                    if let Ok(ab) =
                         rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 1.0), None)
                     {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F {
-                                    left: trc.left + 4.0,
+                                    left: trc.left + 2.0,
                                     top: trc.top + 8.0,
-                                    right: trc.left + 7.0,
+                                    right: trc.left + 5.0,
                                     bottom: trc.bottom - 8.0,
                                 },
                                 radiusX: 1.5,
                                 radiusY: 1.5,
                             },
-                            &bar,
+                            &ab,
                         );
                     }
                 }
                 if let Ok(fg) = rt.CreateSolidColorBrush(
                     &if on {
-                        color(1.0, 1.0, 1.0, 0.98)
+                        color(0.98, 0.99, 1.0, 0.98)
                     } else {
-                        color(0.75, 0.78, 0.85, 0.85)
+                        color(0.76, 0.79, 0.85, 0.88)
                     },
                     None,
                 ) {
-                    let nw: Vec<u16> = t_name.encode_utf16().collect();
+                    let w_str: Vec<u16> = t_name.encode_utf16().collect();
                     rt.DrawText(
-                        &nw,
+                        &w_str,
                         &self.nav_fmt,
                         &D2D_RECT_F {
-                            left: trc.left + 14.0,
+                            left: trc.left + 16.0,
                             top: trc.top,
-                            right: trc.right - 6.0,
+                            right: trc.right - 8.0,
                             bottom: trc.bottom,
                         },
                         &fg,
@@ -401,49 +425,66 @@ impl SettingsStudioRenderer {
                 self.controls.push((trc, StudioControl::Tab(idx)));
             }
 
+            // Bottom sidebar buttons: Updates + Open config.json
             let upd_rc = D2D_RECT_F {
                 left: 12.0,
-                top: dip_h - 84.0,
+                top: dip_h - 86.0,
                 right: side_w - 12.0,
                 bottom: dip_h - 54.0,
             };
-            let (upd_lbl, upd_active) = match update_status {
-                crate::updater::UpdateStatus::Idle => ("Проверить обновления".to_string(), false),
-                crate::updater::UpdateStatus::Checking => ("Проверка...".to_string(), false),
-                crate::updater::UpdateStatus::UpToDate => (
+            let (upd_label, upd_accent) = match update_state {
+                UpdateStatus::Idle => ("Проверить обновления".to_string(), false),
+                UpdateStatus::Checking => ("Проверка...".to_string(), false),
+                UpdateStatus::UpToDate => (
                     format!("Актуальная v{}", crate::updater::CURRENT_VERSION),
                     false,
                 ),
-                crate::updater::UpdateStatus::Available { version, .. } => {
+                UpdateStatus::Available { version, .. } => {
                     (format!("Обновить до v{}", version), true)
                 }
-                crate::updater::UpdateStatus::Downloading => ("Загрузка...".to_string(), true),
-                crate::updater::UpdateStatus::Error(_) => ("Повторить проверку".to_string(), false),
+                UpdateStatus::Downloading => ("Загрузка...".to_string(), true),
+                UpdateStatus::Error(_) => ("Ошибка обновления".to_string(), false),
             };
-            let upd_bg = if upd_active {
-                color(acc[0], acc[1], acc[2], if is_hov(upd_rc) { 0.36 } else { 0.24 })
-            } else {
-                color(1.0, 1.0, 1.0, if is_hov(upd_rc) { 0.12 } else { 0.06 })
-            };
-            if let Ok(ub) = rt.CreateSolidColorBrush(&upd_bg, None) {
+            if let Ok(ub) = rt.CreateSolidColorBrush(
+                &if upd_accent {
+                    color(acc[0], acc[1], acc[2], if is_hov(upd_rc) { 0.34 } else { 0.24 })
+                } else if is_hov(upd_rc) {
+                    color(1.0, 1.0, 1.0, 0.09)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.045)
+                },
+                None,
+            ) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: upd_rc,
-                        radiusX: 8.0,
-                        radiusY: 8.0,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
                     },
                     &ub,
                 );
             }
-            if let Ok(ufg) = rt.CreateSolidColorBrush(
-                &if upd_active {
-                    color(1.0, 1.0, 1.0, 0.98)
+            if let Ok(ubr) = rt.CreateSolidColorBrush(
+                &if upd_accent {
+                    color(acc[0], acc[1], acc[2], 0.72)
                 } else {
-                    color(0.82, 0.85, 0.92, 0.88)
+                    color(1.0, 1.0, 1.0, 0.08)
                 },
                 None,
             ) {
-                let uw: Vec<u16> = upd_lbl.encode_utf16().collect();
+                rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: upd_rc,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &ubr,
+                    1.0,
+                    None,
+                );
+            }
+            if let Ok(ufg) = rt.CreateSolidColorBrush(&color(0.92, 0.94, 0.98, 0.94), None) {
+                let uw: Vec<u16> = upd_label.encode_utf16().collect();
                 rt.DrawText(
                     &uw,
                     &self.chip_fmt,
@@ -460,22 +501,38 @@ impl SettingsStudioRenderer {
                 left: 12.0,
                 top: dip_h - 46.0,
                 right: side_w - 12.0,
-                bottom: dip_h - 16.0,
+                bottom: dip_h - 14.0,
             };
             if let Ok(jb) = rt.CreateSolidColorBrush(
-                &color(1.0, 1.0, 1.0, if is_hov(json_rc) { 0.12 } else { 0.06 }),
+                &if is_hov(json_rc) {
+                    color(1.0, 1.0, 1.0, 0.09)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.045)
+                },
                 None,
             ) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: json_rc,
-                        radiusX: 8.0,
-                        radiusY: 8.0,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
                     },
                     &jb,
                 );
             }
-            if let Ok(jfg) = rt.CreateSolidColorBrush(&color(0.82, 0.85, 0.92, 0.88), None) {
+            if let Ok(jbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None) {
+                rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: json_rc,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &jbr,
+                    1.0,
+                    None,
+                );
+            }
+            if let Ok(jfg) = rt.CreateSolidColorBrush(&color(0.84, 0.87, 0.93, 0.90), None) {
                 let jw: Vec<u16> = "Открыть config.json".encode_utf16().collect();
                 rt.DrawText(
                     &jw,
@@ -488,6 +545,7 @@ impl SettingsStudioRenderer {
             }
             self.controls.push((json_rc, StudioControl::OpenJson));
 
+            // Close button (top-right)
             let close_rc = D2D_RECT_F {
                 left: dip_w - 44.0,
                 top: 14.0,
@@ -497,1046 +555,1571 @@ impl SettingsStudioRenderer {
             self.controls.push((close_rc, StudioControl::Close));
             if let Ok(cb) = rt.CreateSolidColorBrush(
                 &if is_hov(close_rc) {
-                    color(0.92, 0.25, 0.32, 0.65)
+                    color(0.90, 0.24, 0.30, 0.72)
                 } else {
-                    color(1.0, 1.0, 1.0, 0.06)
+                    color(1.0, 1.0, 1.0, 0.05)
                 },
                 None,
             ) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: close_rc,
-                        radiusX: 8.0,
-                        radiusY: 8.0,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
                     },
                     &cb,
                 );
             }
-            icons.draw_close(rt, close_rc, 14.0, color(1.0, 1.0, 1.0, 0.92));
+            if let Ok(xb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.92), None) {
+                let cx = (close_rc.left + close_rc.right) * 0.5;
+                let cy = (close_rc.top + close_rc.bottom) * 0.5;
+                rt.DrawLine(
+                    D2D_POINT_2F { x: cx - 5.0, y: cy - 5.0 },
+                    D2D_POINT_2F { x: cx + 5.0, y: cy + 5.0 },
+                    &xb,
+                    1.5,
+                    None,
+                );
+                rt.DrawLine(
+                    D2D_POINT_2F { x: cx + 5.0, y: cy - 5.0 },
+                    D2D_POINT_2F { x: cx - 5.0, y: cy + 5.0 },
+                    &xb,
+                    1.5,
+                    None,
+                );
+            }
 
-            let px = side_w + 22.0;
-            let pw = dip_w - px - 22.0;
-            let col_w = (pw - 16.0) * 0.5;
-            let mut y = 18.0f32;
+            // Content Pane geometry
+            let px = side_w + 28.0;
+            let pw = dip_w - px - 28.0;
+            let view_top = 60.0f32;
+            let view_bottom = dip_h - 14.0;
+            let view_h = (view_bottom - view_top).max(100.0);
 
-            let draw_page_title = |y_pos: &mut f32, txt: &str| {
-                if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, 0.98), None) {
-                    let w_str: Vec<u16> = txt.encode_utf16().collect();
-                    rt.DrawText(
-                        &w_str,
-                        &self.h1_fmt,
-                        &D2D_RECT_F {
-                            left: px,
-                            top: *y_pos,
-                            right: px + pw - 36.0,
-                            bottom: *y_pos + 28.0,
-                        },
-                        &tb,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
-                *y_pos += 36.0;
+            // Fixed page title above scroll area
+            let page_title = tabs[self.active_tab.min(tabs.len() - 1)];
+            if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, 0.98), None) {
+                let w_str: Vec<u16> = page_title.encode_utf16().collect();
+                rt.DrawText(
+                    &w_str,
+                    &self.h1_fmt,
+                    &D2D_RECT_F {
+                        left: px,
+                        top: 18.0,
+                        right: px + pw - 36.0,
+                        bottom: 48.0,
+                    },
+                    &tb,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+
+            // Clip scrollable content area
+            let clip_rc = D2D_RECT_F {
+                left: side_w + 2.0,
+                top: view_top,
+                right: dip_w - 2.0,
+                bottom: view_bottom,
             };
+            rt.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            let scroll = self.scroll_y.clamp(0.0, self.max_scroll.max(0.0));
+            let start_y = view_top + 4.0 - scroll;
+            let mut y = start_y;
+
+            let card_bg_b = rt
+                .CreateSolidColorBrush(&color(0.145, 0.145, 0.157, 0.99), None)
+                .ok();
+            let card_hov_b = rt
+                .CreateSolidColorBrush(&color(0.172, 0.172, 0.188, 0.99), None)
+                .ok();
+            let card_br_b = rt
+                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07), None)
+                .ok();
+            let title_b = rt
+                .CreateSolidColorBrush(&color(0.95, 0.96, 0.98, 0.96), None)
+                .ok();
+            let desc_b = rt
+                .CreateSolidColorBrush(&color(0.64, 0.67, 0.73, 0.88), None)
+                .ok();
+            let val_b = rt
+                .CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None)
+                .ok();
+            let trk_b = rt
+                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None)
+                .ok();
+            let fil_b = rt
+                .CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None)
+                .ok();
 
             let draw_sec = |y_pos: &mut f32, txt: &str| {
-                if let Ok(sb) =
-                    rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.92), None)
-                {
+                *y_pos += 8.0;
+                if let Some(ref tb) = title_b {
                     let w_str: Vec<u16> = txt.encode_utf16().collect();
                     rt.DrawText(
                         &w_str,
                         &self.sec_fmt,
                         &D2D_RECT_F {
-                            left: px,
+                            left: px + 2.0,
                             top: *y_pos,
                             right: px + pw,
-                            bottom: *y_pos + 16.0,
+                            bottom: *y_pos + 20.0,
                         },
-                        &sb,
+                        tb,
                         Default::default(),
                         Default::default(),
                     );
                 }
-                *y_pos += 20.0;
+                *y_pos += 26.0;
             };
 
-            let draw_chip = |rc: D2D_RECT_F, text: &str, active: bool| {
-                let hov = is_hov(rc);
-                let bg_c = if active {
-                    color(acc[0], acc[1], acc[2], 0.25)
-                } else if hov {
-                    color(1.0, 1.0, 1.0, 0.11)
-                } else {
-                    color(1.0, 1.0, 1.0, 0.05)
+            let draw_toggle_card = |y_pos: &mut f32,
+                                    title: &str,
+                                    desc: &str,
+                                    active: bool,
+                                    ctrl: StudioControl,
+                                    ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+                let h = 58.0f32;
+                let rc = D2D_RECT_F {
+                    left: px,
+                    top: *y_pos,
+                    right: px + pw,
+                    bottom: *y_pos + h,
                 };
-                if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
-                    rt.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: rc,
-                            radiusX: 8.0,
-                            radiusY: 8.0,
+                let visible = rc.bottom > view_top && rc.top < view_bottom;
+                if visible {
+                    let hov = is_hov(rc);
+                    if let Some(ref b) = if hov { &card_hov_b } else { &card_bg_b } {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            b,
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let cy = rc.top + h * 0.5;
+                    let sw_w = 40.0f32;
+                    let sw_h = 20.0f32;
+                    let sw_r = rc.right - 16.0;
+                    let sw_l = sw_r - sw_w;
+                    let sw_rc = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: sw_l,
+                            top: cy - sw_h * 0.5,
+                            right: sw_r,
+                            bottom: cy + sw_h * 0.5,
                         },
-                        &b,
-                    );
-                }
-                let br_c = if active {
-                    color(acc[0], acc[1], acc[2], 0.85)
-                } else {
-                    color(1.0, 1.0, 1.0, 0.09)
-                };
-                if let Ok(br) = rt.CreateSolidColorBrush(&br_c, None) {
-                    rt.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: rc,
-                            radiusX: 8.0,
-                            radiusY: 8.0,
-                        },
-                        &br,
-                        1.0,
-                        None,
-                    );
-                }
-                if let Ok(fg) = rt.CreateSolidColorBrush(
-                    &if active {
-                        color(1.0, 1.0, 1.0, 0.98)
-                    } else {
-                        color(0.80, 0.84, 0.90, 0.86)
-                    },
-                    None,
-                ) {
-                    let w_str: Vec<u16> = text.encode_utf16().collect();
-                    rt.DrawText(
-                        &w_str,
-                        &self.chip_fmt,
-                        &rc,
-                        &fg,
-                        Default::default(),
-                        Default::default(),
-                    );
-                }
-            };
-
-            let lbl_brush = rt.CreateSolidColorBrush(&color(0.90, 0.92, 0.96, 0.94), None).ok();
-            let val_brush = rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None).ok();
-            let trk_brush = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.13), None).ok();
-            let fil_brush = rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None).ok();
-
-            let draw_slider =
-                |sx: f32, sy: f32, sw: f32, name: &str, val_txt: &str, ratio: f32, sid: SliderId| -> (D2D_RECT_F, StudioControl) {
-                    if let Some(ref lb) = lbl_brush {
-                        let nw: Vec<u16> = name.encode_utf16().collect();
+                        radiusX: sw_h * 0.5,
+                        radiusY: sw_h * 0.5,
+                    };
+                    if let Some(ref tb) = title_b {
+                        let tw: Vec<u16> = title.encode_utf16().collect();
                         rt.DrawText(
-                            &nw,
+                            &tw,
                             &self.lbl_fmt,
                             &D2D_RECT_F {
-                                left: sx,
-                                top: sy,
-                                right: sx + sw * 0.72,
-                                bottom: sy + 18.0,
+                                left: rc.left + 16.0,
+                                top: rc.top + 11.0,
+                                right: sw_l - 52.0,
+                                bottom: rc.top + 30.0,
                             },
-                            lb,
+                            tb,
                             Default::default(),
                             Default::default(),
                         );
                     }
-                    if let Some(ref vb) = val_brush {
+                    if let Some(ref db) = desc_b {
+                        let dw: Vec<u16> = desc.encode_utf16().collect();
+                        rt.DrawText(
+                            &dw,
+                            &self.desc_fmt,
+                            &D2D_RECT_F {
+                                left: rc.left + 16.0,
+                                top: rc.top + 31.0,
+                                right: sw_l - 52.0,
+                                bottom: rc.bottom - 8.0,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                        let st_w: Vec<u16> = (if active { "Вкл." } else { "Выкл." })
+                            .encode_utf16()
+                            .collect();
+                        rt.DrawText(
+                            &st_w,
+                            &self.val_fmt,
+                            &D2D_RECT_F {
+                                left: sw_l - 48.0,
+                                top: cy - 8.5,
+                                right: sw_l - 10.0,
+                                bottom: cy + 8.5,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if active {
+                        if let Some(ref on_b) = fil_b {
+                            rt.FillRoundedRectangle(&sw_rc, on_b);
+                        }
+                        if let Ok(kn) =
+                            rt.CreateSolidColorBrush(&color(0.08, 0.08, 0.10, 0.96), None)
+                        {
+                            rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: sw_r - 10.0, y: cy },
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                &kn,
+                            );
+                        }
+                    } else {
+                        if let Ok(off_br) =
+                            rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.48), None)
+                        {
+                            rt.DrawRoundedRectangle(&sw_rc, &off_br, 1.2, None);
+                        }
+                        if let Ok(kn) =
+                            rt.CreateSolidColorBrush(&color(0.78, 0.80, 0.86, 0.92), None)
+                        {
+                            rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: sw_l + 10.0, y: cy },
+                                    radiusX: 5.5,
+                                    radiusY: 5.5,
+                                },
+                                &kn,
+                            );
+                        }
+                    }
+                    ctrls.push((rc, ctrl));
+                }
+                *y_pos += h + 6.0;
+            };
+
+            let draw_slider_card = |y_pos: &mut f32,
+                                    title: &str,
+                                    desc: &str,
+                                    val_txt: &str,
+                                    ratio: f32,
+                                    sid: SliderId,
+                                    ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+                let h = 68.0f32;
+                let rc = D2D_RECT_F {
+                    left: px,
+                    top: *y_pos,
+                    right: px + pw,
+                    bottom: *y_pos + h,
+                };
+                let visible = rc.bottom > view_top && rc.top < view_bottom;
+                if visible {
+                    if let Some(ref b) = card_bg_b {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            b,
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    if let Some(ref tb) = title_b {
+                        let tw: Vec<u16> = title.encode_utf16().collect();
+                        rt.DrawText(
+                            &tw,
+                            &self.lbl_fmt,
+                            &D2D_RECT_F {
+                                left: rc.left + 16.0,
+                                top: rc.top + 9.0,
+                                right: rc.right - 84.0,
+                                bottom: rc.top + 27.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref db) = desc_b {
+                        let dw: Vec<u16> = desc.encode_utf16().collect();
+                        rt.DrawText(
+                            &dw,
+                            &self.desc_fmt,
+                            &D2D_RECT_F {
+                                left: rc.left + 16.0,
+                                top: rc.top + 27.0,
+                                right: rc.right - 84.0,
+                                bottom: rc.top + 43.0,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref vb) = val_b {
                         let vw: Vec<u16> = val_txt.encode_utf16().collect();
                         rt.DrawText(
                             &vw,
                             &self.val_fmt,
                             &D2D_RECT_F {
-                                left: sx + sw * 0.60,
-                                top: sy,
-                                right: sx + sw,
-                                bottom: sy + 18.0,
+                                left: rc.right - 88.0,
+                                top: rc.top + 10.0,
+                                right: rc.right - 16.0,
+                                bottom: rc.top + 28.0,
                             },
                             vb,
                             Default::default(),
                             Default::default(),
                         );
                     }
-                    let ty = sy + 24.0;
+                    let ty = rc.top + 50.0;
                     let trc = D2D_RECT_F {
-                        left: sx,
+                        left: rc.left + 16.0,
                         top: ty,
-                        right: sx + sw,
+                        right: rc.right - 16.0,
                         bottom: ty + 4.5,
                     };
                     let hit = D2D_RECT_F {
-                        left: sx - 4.0,
-                        top: ty - 8.0,
-                        right: sx + sw + 4.0,
-                        bottom: ty + 12.0,
+                        left: trc.left - 8.0,
+                        top: ty - 10.0,
+                        right: trc.right + 8.0,
+                        bottom: ty + 14.0,
                     };
-                    if let Some(ref tb) = trk_brush {
+                    if let Some(ref trk) = trk_b {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: trc,
-                                radiusX: 2.2,
-                                radiusY: 2.2,
+                                radiusX: 2.25,
+                                radiusY: 2.25,
                             },
-                            tb,
+                            trk,
                         );
                     }
-                    let kx = sx + sw * ratio.clamp(0.0, 1.0);
-                    if let Some(ref fb) = fil_brush {
-                        if kx > sx + 1.0 {
+                    let r_cl = ratio.clamp(0.0, 1.0);
+                    let kx = trc.left + (trc.right - trc.left) * r_cl;
+                    if let Some(ref fl) = fil_b {
+                        if kx > trc.left + 1.0 {
                             rt.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: D2D_RECT_F {
-                                        left: sx,
+                                        left: trc.left,
                                         top: ty,
                                         right: kx,
                                         bottom: ty + 4.5,
                                     },
-                                    radiusX: 2.2,
-                                    radiusY: 2.2,
+                                    radiusX: 2.25,
+                                    radiusY: 2.25,
                                 },
-                                fb,
-                            );
-                        }
-                        // Chunky white macOS Control Center pill thumb (matching RustyFiles screenshot!)
-                        if let Ok(white_thumb) =
-                            rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.98), None)
-                        {
-                            rt.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F {
-                                        left: kx - 8.5,
-                                        top: ty - 3.2,
-                                        right: kx + 8.5,
-                                        bottom: ty + 7.7,
-                                    },
-                                    radiusX: 5.4,
-                                    radiusY: 5.4,
-                                },
-                                &white_thumb,
+                                fl,
                             );
                         }
                     }
-                    (hit, StudioControl::Slider(sid, trc))
+                    // Chunky white macOS Control Center pill thumb
+                    if let Ok(wt) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.98), None) {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: kx - 8.5,
+                                    top: ty - 3.2,
+                                    right: kx + 8.5,
+                                    bottom: ty + 7.7,
+                                },
+                                radiusX: 5.4,
+                                radiusY: 5.4,
+                            },
+                            &wt,
+                        );
+                    }
+                    ctrls.push((hit, StudioControl::Slider(sid, trc)));
+                }
+                *y_pos += h + 6.0;
+            };
+
+            let mut pending_dropdown: Option<(
+                D2D_RECT_F,
+                Vec<(&'static str, bool, StudioControl)>,
+            )> = None;
+            let open_sel = self.open_select;
+
+            let mut draw_select_card = |y_pos: &mut f32,
+                                        id: usize,
+                                        title: &str,
+                                        desc: &str,
+                                        current: &str,
+                                        items: Vec<(&'static str, bool, StudioControl)>,
+                                        ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+                let h = 58.0f32;
+                let rc = D2D_RECT_F {
+                    left: px,
+                    top: *y_pos,
+                    right: px + pw,
+                    bottom: *y_pos + h,
                 };
+                let visible = rc.bottom > view_top && rc.top < view_bottom;
+                if visible {
+                    if let Some(ref b) = card_bg_b {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            b,
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let cy = rc.top + h * 0.5;
+                    let combo_w = 214.0f32;
+                    let combo_h = 30.0f32;
+                    let combo_rc = D2D_RECT_F {
+                        left: rc.right - combo_w - 14.0,
+                        top: cy - combo_h * 0.5,
+                        right: rc.right - 14.0,
+                        bottom: cy + combo_h * 0.5,
+                    };
+                    if let Some(ref tb) = title_b {
+                        let tw: Vec<u16> = title.encode_utf16().collect();
+                        rt.DrawText(
+                            &tw,
+                            &self.lbl_fmt,
+                            &D2D_RECT_F {
+                                left: rc.left + 16.0,
+                                top: rc.top + 11.0,
+                                right: combo_rc.left - 12.0,
+                                bottom: rc.top + 30.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref db) = desc_b {
+                        let dw: Vec<u16> = desc.encode_utf16().collect();
+                        rt.DrawText(
+                            &dw,
+                            &self.desc_fmt,
+                            &D2D_RECT_F {
+                                left: rc.left + 16.0,
+                                top: rc.top + 31.0,
+                                right: combo_rc.left - 12.0,
+                                bottom: rc.bottom - 8.0,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    let chov = is_hov(combo_rc) || open_sel == Some(id);
+                    if let Ok(cb) = rt.CreateSolidColorBrush(
+                        &if chov {
+                            color(0.22, 0.22, 0.24, 0.99)
+                        } else {
+                            color(0.18, 0.18, 0.20, 0.99)
+                        },
+                        None,
+                    ) {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: combo_rc,
+                                radiusX: 5.0,
+                                radiusY: 5.0,
+                            },
+                            &cb,
+                        );
+                    }
+                    if let Ok(cbr) = rt.CreateSolidColorBrush(
+                        &if open_sel == Some(id) {
+                            color(acc[0], acc[1], acc[2], 0.85)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.11)
+                        },
+                        None,
+                    ) {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: combo_rc,
+                                radiusX: 5.0,
+                                radiusY: 5.0,
+                            },
+                            &cbr,
+                            1.0,
+                            None,
+                        );
+                    }
+                    if let Some(ref tb) = title_b {
+                        let cw: Vec<u16> = current.encode_utf16().collect();
+                        rt.DrawText(
+                            &cw,
+                            &self.lbl_fmt,
+                            &D2D_RECT_F {
+                                left: combo_rc.left + 10.0,
+                                top: cy - 9.0,
+                                right: combo_rc.right - 24.0,
+                                bottom: cy + 9.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                        let chev: Vec<u16> = "⌄".encode_utf16().collect();
+                        rt.DrawText(
+                            &chev,
+                            &self.val_fmt,
+                            &D2D_RECT_F {
+                                left: combo_rc.right - 22.0,
+                                top: cy - 11.0,
+                                right: combo_rc.right - 8.0,
+                                bottom: cy + 8.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    ctrls.push((combo_rc, StudioControl::ToggleSelect(id)));
+                    if open_sel == Some(id) {
+                        pending_dropdown = Some((combo_rc, items));
+                    }
+                }
+                *y_pos += h + 6.0;
+            };
 
             match self.active_tab {
                 0 => {
-                    // ==================== TAB 0: STYLE & CAPSULE ====================
-                    draw_page_title(&mut y, "Стиль и Капсула");
+                    // ==================== TAB 0: МИНИ-ПЛЕЕР ====================
+                    draw_sec(&mut y, "Оформление и тема");
+                    draw_toggle_card(
+                        &mut y,
+                        "Светлая тема интерфейса",
+                        "Переключает палитру капсулы и поп-апа между тёмной (#1C1C1E) и светлой (#F5F5F7)",
+                        cfg.light_theme,
+                        StudioControl::ToggleLightTheme,
+                        &mut self.controls,
+                    );
+                    let preset_items: Vec<(&'static str, bool, StudioControl)> = VisualStyle::ALL
+                        .iter()
+                        .copied()
+                        .map(|st| (st.label(), cfg.style == st, StudioControl::Preset(st)))
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        1,
+                        "Визуальный пресет",
+                        "Готовый стиль капсулы мини-плеера и материалов",
+                        cfg.style.label(),
+                        preset_items,
+                        &mut self.controls,
+                    );
 
-                    draw_sec(&mut y, "ГОТОВЫЕ ВИЗУАЛЬНЫЕ ПРЕСЕТЫ");
-                    let cell_w = (pw - 16.0) / 3.0;
-                    for (idx, st) in VisualStyle::ALL.iter().copied().enumerate() {
-                        let r = idx / 3;
-                        let c = idx % 3;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cell_w + 8.0),
-                            top: y + r as f32 * 35.0,
-                            right: px + c as f32 * (cell_w + 8.0) + cell_w,
-                            bottom: y + r as f32 * 35.0 + 29.0,
-                        };
-                        draw_chip(rc, st.label(), cfg.style == st);
-                        self.controls.push((rc, StudioControl::Preset(st)));
-                    }
-                    y += 78.0;
-
-                    draw_sec(&mut y, "ЭЛЕМЕНТЫ ОСТРОВКА");
-                    let r_br = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + col_w,
-                        bottom: y + 28.0,
-                    };
-                    let r_ct = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 28.0,
-                    };
-                    draw_chip(
-                        r_br,
-                        if cfg.show_border {
-                            "✓  Рамка капсулы: ВКЛ"
-                        } else {
-                            "○  Рамка капсулы: ВЫКЛ"
-                        },
-                        cfg.show_border,
-                    );
-                    draw_chip(
-                        r_ct,
-                        if cfg.dynamic_cover_tint {
-                            "✓  Цвет под обложку"
-                        } else {
-                            "○  Цвет под обложку"
-                        },
-                        cfg.dynamic_cover_tint,
-                    );
-                    self.controls.push((r_br, StudioControl::ToggleShowBorder));
-                    self.controls.push((r_ct, StudioControl::ToggleCoverTint));
-                    y += 34.0;
-
-                    let r_pr = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + col_w,
-                        bottom: y + 28.0,
-                    };
-                    let r_gl = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 28.0,
-                    };
-                    draw_chip(
-                        r_pr,
-                        if cfg.show_progress_bar {
-                            "✓  Полоса прогресса"
-                        } else {
-                            "○  Полоса прогресса"
-                        },
-                        cfg.show_progress_bar,
-                    );
-                    draw_chip(
-                        r_gl,
-                        if cfg.progress_glow {
-                            "✓  Свечение прогресса"
-                        } else {
-                            "○  Свечение прогресса"
-                        },
-                        cfg.progress_glow,
-                    );
-                    self.controls.push((r_pr, StudioControl::ToggleProgress));
-                    self.controls
-                        .push((r_gl, StudioControl::ToggleProgressGlow));
-                    y += 34.0;
-
-                    let r_mq = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + col_w,
-                        bottom: y + 28.0,
-                    };
-                    let r_hc = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 28.0,
-                    };
-                    draw_chip(
-                        r_mq,
-                        if cfg.marquee_titles {
-                            "✓  Бегущая строка"
-                        } else {
-                            "○  Бегущая строка"
-                        },
-                        cfg.marquee_titles,
-                    );
-                    draw_chip(
-                        r_hc,
-                        if cfg.hover_controls {
-                            "✓  Кнопки по ховеру"
-                        } else {
-                            "○  Кнопки по ховеру"
-                        },
+                    draw_sec(&mut y, "Поведение мини-бара");
+                    draw_toggle_card(
+                        &mut y,
+                        "Кнопки управления при наведении",
+                        "Скрывает кнопки паузы и переключения, показывая их только при наведении мыши",
                         cfg.hover_controls,
+                        StudioControl::ToggleHoverControls,
+                        &mut self.controls,
                     );
-                    self.controls.push((r_mq, StudioControl::ToggleMarquee));
-                    self.controls
-                        .push((r_hc, StudioControl::ToggleHoverControls));
-                    y += 40.0;
+                    draw_toggle_card(
+                        &mut y,
+                        "Пауза по клику на обложку",
+                        "Клик по миниатюре обложки в мини-баре ставит трек на паузу вместо открытия поп-апа",
+                        cfg.cover_click_play_pause,
+                        StudioControl::ToggleCoverClickPause,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Переключение треков колёсиком",
+                        "Прокрутка колёсика мыши над мини-баром переключает предыдущий / следующий трек",
+                        cfg.wheel_switch_track,
+                        StudioControl::ToggleWheelSwitch,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Скрывать плеер без медиа",
+                        "Автоматически прячет мини-плеер, когда музыка не играет (кнопка VPN остаётся)",
+                        cfg.hide_when_no_media,
+                        StudioControl::ToggleHideNoMedia,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Динамический цвет под обложку",
+                        "Подстраивает акцентный цвет и мягкую подсветку под обложку текущего трека",
+                        cfg.dynamic_cover_tint,
+                        StudioControl::ToggleCoverTint,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Полоса прогресса в мини-баре",
+                        "Тонкая линия воспроизведения в нижней части капсулы",
+                        cfg.show_progress_bar,
+                        StudioControl::ToggleProgress,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Свечение полосы прогресса",
+                        "Добавляет мягкий неоновый ореол вдоль заполненной части прогресс-бара",
+                        cfg.progress_glow,
+                        StudioControl::ToggleProgressGlow,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Бегущая строка для длинных названий",
+                        "Плавно прокручивает названия треков, которые не помещаются в ширину капсулы",
+                        cfg.marquee_titles,
+                        StudioControl::ToggleMarquee,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Рамка капсулы",
+                        "Тонкая контурная обводка вокруг мини-плеера и кнопки VPN",
+                        cfg.show_border,
+                        StudioControl::ToggleShowBorder,
+                        &mut self.controls,
+                    );
 
-                    draw_sec(&mut y, "МАТЕРИАЛ И ГЕОМЕТРИЯ");
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
+                    draw_sec(&mut y, "Размеры и материалы");
+                    draw_slider_card(
+                        &mut y,
+                        "Ширина капсулы",
+                        "Горизонтальный размер мини-плеера на панели задач",
+                        &format!("{} px", cfg.width),
+                        (cfg.width as f32 - 210.0) / 310.0,
+                        SliderId::Width,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Высота капсулы",
+                        "Вертикальный размер мини-плеера (42 px совпадает с кнопкой Win в RustyFiles)",
+                        &format!("{} px", cfg.height),
+                        (cfg.height as f32 - 34.0) / 30.0,
+                        SliderId::Height,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Скругление углов",
+                        "Радиус скругления капсулы мини-плеера",
                         &format!("{:.0} px", cfg.corner_radius),
-                        cfg.corner_radius / 26.0,
+                        (cfg.corner_radius - 6.0) / 18.0,
                         SliderId::Radius,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Плотность фона",
+                        "Непрозрачность подложки мини-плеера",
                         &format!("{:.0}%", cfg.opacity * 100.0),
-                        (cfg.opacity - 0.35) / 0.65,
+                        (cfg.opacity - 0.50) / 0.50,
                         SliderId::Opacity,
-                    ));
-                    y += 45.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Яркость рамки",
+                        "Прозрачность контурной линии вокруг капсулы",
                         &format!("{:.0}%", cfg.border_opacity * 100.0),
-                        cfg.border_opacity / 0.45,
+                        cfg.border_opacity / 0.40,
                         SliderId::BorderOpacity,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
-                        "Отсвет от обложки",
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Сила свечения обложки",
+                        "Интенсивность акцентного ореола вокруг обложек треков",
                         &format!("{:.0}%", cfg.cover_glow_strength * 100.0),
                         cfg.cover_glow_strength,
                         SliderId::CoverGlow,
-                    ));
-                    y += 45.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        pw,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Зазор между плеером и VPN",
+                        "Расстояние между мини-плеером и отдельной кнопкой VPN",
                         &format!("{} px", cfg.capsule_gap),
-                        cfg.capsule_gap as f32 / 28.0,
+                        (cfg.capsule_gap as f32 - 2.0) / 22.0,
                         SliderId::CapsuleGap,
-                    ));
+                        &mut self.controls,
+                    );
                 }
                 1 => {
-                    // ==================== TAB 1: SCREEN, POSITION & CONTROLS ====================
-                    draw_page_title(&mut y, "Экран, Позиция и Кнопки");
+                    // ==================== TAB 1: БОЛЬШОЙ ПЛЕЕР ====================
+                    draw_sec(&mut y, "Появление и анимация");
+                    let pl_items: Vec<(&'static str, bool, StudioControl)> = PopupPlacement::ALL
+                        .iter()
+                        .copied()
+                        .map(|pp| {
+                            (
+                                pp.label(),
+                                cfg.popup_placement == pp,
+                                StudioControl::SetPopupPlacement(pp),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        10,
+                        "Место появления",
+                        "Где открывается карточка большого плеера при клике по мини-бару",
+                        cfg.popup_placement.label(),
+                        pl_items,
+                        &mut self.controls,
+                    );
+                    let dir_items: Vec<(&'static str, bool, StudioControl)> = PopupAnimDir::ALL
+                        .iter()
+                        .copied()
+                        .map(|ad| {
+                            (
+                                ad.label(),
+                                cfg.popup_anim_dir == ad,
+                                StudioControl::SetPopupAnimDir(ad),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        11,
+                        "Направление анимации",
+                        "С какой стороны выезжает большой плеер при открытии",
+                        cfg.popup_anim_dir.label(),
+                        dir_items,
+                        &mut self.controls,
+                    );
 
-                    draw_sec(&mut y, "МОНИТОР И ЯКОРЬ");
-                    let m_cnt = monitor_count.clamp(1, 4);
-                    let mw = (pw - (m_cnt as f32 - 1.0) * 8.0) / m_cnt as f32;
-                    for m in 1..=m_cnt {
-                        let rc = D2D_RECT_F {
-                            left: px + (m - 1) as f32 * (mw + 8.0),
-                            top: y,
-                            right: px + (m - 1) as f32 * (mw + 8.0) + mw,
-                            bottom: y + 29.0,
-                        };
-                        draw_chip(rc, &format!("Монитор {}", m), cfg.monitor_index == m);
-                        self.controls.push((rc, StudioControl::Monitor(m)));
-                    }
-                    y += 37.0;
+                    draw_sec(&mut y, "Внешний вид карточки");
+                    draw_toggle_card(
+                        &mut y,
+                        "Размытие фона (Acrylic)",
+                        "Включает мягкое системное размытие под окном большого плеера",
+                        cfg.popup_blur,
+                        StudioControl::TogglePopupBlur,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Внутренняя Fluent-карточка",
+                        "Объединяет название, прогресс и кнопки управления в отдельный стеклянный блок",
+                        cfg.popup_fluent_card,
+                        StudioControl::TogglePopupFluentCard,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Внешняя обводка окна",
+                        "Тонкий контур по периметру карточки большого плеера",
+                        cfg.popup_border,
+                        StudioControl::TogglePopupBorder,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Ползунок громкости приложения",
+                        "Показывает индивидуальную регулировку громкости активного плеера",
+                        cfg.popup_show_volume,
+                        StudioControl::TogglePopupVolume,
+                        &mut self.controls,
+                    );
 
-                    let cell_w = (pw - 16.0) / 3.0;
-                    for (idx, edge) in AnchorEdge::ALL.iter().copied().enumerate() {
-                        let r = idx / 3;
-                        let c = idx % 3;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cell_w + 8.0),
-                            top: y + r as f32 * 33.0,
-                            right: px + c as f32 * (cell_w + 8.0) + cell_w,
-                            bottom: y + r as f32 * 33.0 + 27.0,
-                        };
-                        let active =
-                            cfg.position_mode == PositionMode::Anchor && cfg.anchor == edge;
-                        draw_chip(rc, edge.label(), active);
-                        self.controls.push((rc, StudioControl::Anchor(edge)));
-                    }
-                    y += 76.0;
-
-                    draw_sec(&mut y, "ТОЧНАЯ ПОДГОНКА (СЛАЙДЕРЫ + ПОПИКСЕЛЬНЫЙ СДВИГ)");
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
-                        "Ширина плеера",
-                        &format!("{} px", cfg.width),
-                        (cfg.width - 210) as f32 / 310.0,
-                        SliderId::Width,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
-                        "Высота капсулы",
-                        &format!("{} px", cfg.height),
-                        (cfg.height - 34) as f32 / 30.0,
-                        SliderId::Height,
-                    ));
-                    y += 46.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
-                        "Отступ X",
-                        &format!("{} px", cfg.offset_x),
-                        cfg.offset_x as f32 / 400.0,
-                        SliderId::OffsetX,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
-                        "Отступ Y",
-                        &format!("{} px", cfg.offset_y),
-                        cfg.offset_y as f32 / 140.0,
-                        SliderId::OffsetY,
-                    ));
-                    y += 40.0;
-
-                    // Micro-nudge -1 / +1 px buttons for X and Y
-                    let nw = (col_w - 6.0) * 0.5;
-                    let nudges = [
-                        (px, "X -1 px", StudioControl::NudgeOffsetX(-1)),
-                        (px + nw + 6.0, "X +1 px", StudioControl::NudgeOffsetX(1)),
-                        (px + col_w + 16.0, "Y -1 px", StudioControl::NudgeOffsetY(-1)),
-                        (
-                            px + col_w + 16.0 + nw + 6.0,
-                            "Y +1 px",
-                            StudioControl::NudgeOffsetY(1),
-                        ),
-                    ];
-                    for (nx, nlbl, nctrl) in nudges {
-                        let rc = D2D_RECT_F {
-                            left: nx,
-                            top: y,
-                            right: nx + nw,
-                            bottom: y + 24.0,
-                        };
-                        draw_chip(rc, nlbl, false);
-                        self.controls.push((rc, nctrl));
-                    }
-                    y += 38.0;
-
-                    draw_sec(&mut y, "КНОПКИ УПРАВЛЕНИЯ И ПОВЕДЕНИЕ");
-                    let toggles = [
-                        (
-                            "Пауза по клику на обложку в мини-плеере",
-                            cfg.cover_click_play_pause,
-                            StudioControl::ToggleCoverClickPause,
-                        ),
-                        (
-                            "Колёсико мыши переключает треки на мини-плеере",
-                            cfg.wheel_switch_track,
-                            StudioControl::ToggleWheelSwitch,
-                        ),
-                        (
-                            "Скрывать мини-плеер при отсутствии медиа",
-                            cfg.hide_when_no_media,
-                            StudioControl::ToggleHideNoMedia,
-                        ),
-                        (
-                            "Всегда поверх RustyFiles",
-                            cfg.force_topmost,
-                            StudioControl::ToggleForceTopmost,
-                        ),
-                        (
-                            "Скрывать в полноэкранных играх",
-                            cfg.hide_in_fullscreen,
-                            StudioControl::ToggleFsHide,
-                        ),
-                        (
-                            "Автозапуск вместе с Windows",
-                            cfg.autostart,
-                            StudioControl::ToggleAutostart,
-                        ),
-                    ];
-                    for (lbl, on, ctrl) in toggles {
-                        let rc = D2D_RECT_F {
-                            left: px,
-                            top: y,
-                            right: px + pw,
-                            bottom: y + 26.0,
-                        };
-                        draw_chip(
-                            rc,
-                            &format!("{}  {}", if on { "✓" } else { "○" }, lbl),
-                            on,
-                        );
-                        self.controls.push((rc, ctrl));
-                        y += 30.0;
-                    }
+                    draw_sec(&mut y, "Визуализатор большого плеера");
+                    let pv_items: Vec<(&'static str, bool, StudioControl)> = PopupVisPlacement::ALL
+                        .iter()
+                        .copied()
+                        .map(|pv| {
+                            (
+                                pv.label(),
+                                cfg.popup_vis_placement == pv,
+                                StudioControl::PopupVis(pv),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        12,
+                        "Расположение визуализатора",
+                        "Где рисуется аудио-волна внутри карточки большого плеера",
+                        cfg.popup_vis_placement.label(),
+                        pv_items,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Высота визуализатора в поп-апе",
+                        "Вертикальный размах волны в нижней части Fluent-карточки",
+                        &format!("{:.0} px", cfg.popup_vis_height),
+                        (cfg.popup_vis_height - 16.0) / 104.0,
+                        SliderId::PopupVisHeight,
+                        &mut self.controls,
+                    );
                 }
                 2 => {
-                    // ==================== TAB 2: POPUP PLAYER ====================
-                    draw_page_title(&mut y, "Большой плеер (Popup)");
-
-                    draw_sec(&mut y, "МАКЕТ ВСПЛЫВАЮЩЕГО ПЛЕЕРА");
-                    let r_wh = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + col_w,
-                        bottom: y + 32.0,
+                    // ==================== TAB 2: ПОЛНЫЙ ЭКРАН ====================
+                    draw_sec(&mut y, "Компоновка и визуализатор");
+                    let cur_fs_layout = if cfg.fs_layout == FullscreenLayout::SplitWide {
+                        "Сплит (широкий)"
+                    } else {
+                        "По центру"
                     };
-                    let r_ap = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 32.0,
+                    draw_select_card(
+                        &mut y,
+                        20,
+                        "Макет полноэкранного режима",
+                        "Расположение обложки и блока управления на весь экран",
+                        cur_fs_layout,
+                        vec![
+                            (
+                                "Сплит (широкий)",
+                                cfg.fs_layout == FullscreenLayout::SplitWide,
+                                StudioControl::FsLayout(FullscreenLayout::SplitWide),
+                            ),
+                            (
+                                "По центру",
+                                cfg.fs_layout != FullscreenLayout::SplitWide,
+                                StudioControl::FsLayout(FullscreenLayout::Centered),
+                            ),
+                        ],
+                        &mut self.controls,
+                    );
+                    let cur_fs_vis = match cfg.fs_vis_mode {
+                        VisualizerMode::Wave => "Горизонт (нить)",
+                        VisualizerMode::Off => "Выкл",
+                        _ => "Спектр (волна)",
                     };
-                    draw_chip(
-                        r_wh,
-                        "Windhawk Card (слева)",
-                        cfg.popup_layout == PopupLayout::WindhawkCard,
+                    draw_select_card(
+                        &mut y,
+                        21,
+                        "Стиль визуализатора",
+                        "Плотная симметричная волна под текстом или светящаяся нить через весь экран",
+                        cur_fs_vis,
+                        vec![
+                            (
+                                "Спектр (волна)",
+                                matches!(
+                                    cfg.fs_vis_mode,
+                                    VisualizerMode::Mirrored | VisualizerMode::Bars
+                                ),
+                                StudioControl::FsVisMode(VisualizerMode::Mirrored),
+                            ),
+                            (
+                                "Горизонт (нить)",
+                                cfg.fs_vis_mode == VisualizerMode::Wave,
+                                StudioControl::FsVisMode(VisualizerMode::Wave),
+                            ),
+                            (
+                                "Выкл",
+                                cfg.fs_vis_mode == VisualizerMode::Off,
+                                StudioControl::FsVisMode(VisualizerMode::Off),
+                            ),
+                        ],
+                        &mut self.controls,
                     );
-                    draw_chip(
-                        r_ap,
-                        "Apple Centered (по центру)",
-                        cfg.popup_layout == PopupLayout::AppleCentered,
+                    draw_slider_card(
+                        &mut y,
+                        "Высота визуализатора",
+                        "Максимальная амплитуда спектра или нити в полноэкранном режиме",
+                        &format!("{:.0} px", cfg.fs_vis_height),
+                        (cfg.fs_vis_height - 28.0) / 132.0,
+                        SliderId::FsVisHeight,
+                        &mut self.controls,
                     );
-                    self.controls
-                        .push((r_wh, StudioControl::SetPopupLayout(PopupLayout::WindhawkCard)));
-                    self.controls.push((
-                        r_ap,
-                        StudioControl::SetPopupLayout(PopupLayout::AppleCentered),
-                    ));
-                    y += 46.0;
 
-                    draw_sec(&mut y, "МЕСТО ПОЯВЛЕНИЯ ПОПАПА");
-                    let cw4 = (pw - 18.0) / 4.0;
-                    for (idx, pp) in PopupPlacement::ALL.iter().copied().enumerate() {
-                        let r = idx / 4;
-                        let c = idx % 4;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cw4 + 6.0),
-                            top: y + r as f32 * 30.0,
-                            right: px + c as f32 * (cw4 + 6.0) + cw4,
-                            bottom: y + r as f32 * 30.0 + 25.0,
-                        };
-                        draw_chip(rc, pp.label(), cfg.popup_placement == pp);
-                        self.controls.push((rc, StudioControl::SetPopupPlacement(pp)));
-                    }
-                    y += 66.0;
-
-                    draw_sec(&mut y, "НАПРАВЛЕНИЕ АНИМАЦИИ ПОЯВЛЕНИЯ");
-                    let cw3 = (pw - 16.0) / 3.0;
-                    for (idx, pd) in PopupAnimDir::ALL.iter().copied().enumerate() {
-                        let r = idx / 3;
-                        let c = idx % 3;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cw3 + 8.0),
-                            top: y + r as f32 * 29.0,
-                            right: px + c as f32 * (cw3 + 8.0) + cw3,
-                            bottom: y + r as f32 * 29.0 + 24.0,
-                        };
-                        draw_chip(rc, pd.label(), cfg.popup_anim_dir == pd);
-                        self.controls.push((rc, StudioControl::SetPopupAnimDir(pd)));
-                    }
-                    y += 64.0;
-
-                    draw_sec(&mut y, "ОФОРМЛЕНИЕ, РАЗМЫТИЕ И ГРОМКОСТЬ");
-                    let pop_items = [
-                        (
-                            "Внутренняя Fluent-карточка",
-                            cfg.popup_fluent_card,
-                            StudioControl::TogglePopupFluentCard,
-                        ),
-                        (
-                            "Размытие фона попапа (Acrylic Blur)",
-                            cfg.popup_blur,
-                            StudioControl::TogglePopupBlur,
-                        ),
-                        (
-                            "Обводка большого плеера",
-                            cfg.popup_border,
-                            StudioControl::TogglePopupBorder,
-                        ),
-                        (
-                            "Громкость приложения (SoundCloud / Яндекс)",
-                            cfg.popup_show_volume,
-                            StudioControl::TogglePopupVolume,
-                        ),
-                        (
-                            "Свечение полосы прогресса",
-                            cfg.progress_glow,
-                            StudioControl::ToggleProgressGlow,
-                        ),
-                    ];
-                    for (i, (lbl, on, ctrl)) in pop_items.into_iter().enumerate() {
-                        let r = i / 2;
-                        let c = i % 2;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (col_w + 16.0),
-                            top: y + r as f32 * 31.0,
-                            right: px + c as f32 * (col_w + 16.0) + col_w,
-                            bottom: y + r as f32 * 31.0 + 26.0,
-                        };
-                        draw_chip(
-                            rc,
-                            &format!("{}  {}", if on { "✓" } else { "○" }, lbl),
-                            on,
-                        );
-                        self.controls.push((rc, ctrl));
-                    }
-                }
-                4 => {
-                    // ==================== TAB 4: VISUALIZER ====================
-                    draw_page_title(&mut y, "Аудио-Визуализатор (WASAPI)");
-
-                    draw_sec(&mut y, "СТИЛЬ И НАПРАВЛЕНИЕ СПЕКТРА");
-                    let vw = (pw - 24.0) / 4.0;
-                    for (i, vm) in VisualizerMode::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (vw + 8.0),
-                            top: y,
-                            right: px + i as f32 * (vw + 8.0) + vw,
-                            bottom: y + 27.0,
-                        };
-                        draw_chip(rc, vm.label(), cfg.visualizer_mode == vm);
-                        self.controls.push((rc, StudioControl::Visualizer(vm)));
-                    }
-                    y += 33.0;
-
-                    let cw3 = (pw - 16.0) / 3.0;
-                    for (i, vd) in VisDirection::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (cw3 + 8.0),
-                            top: y,
-                            right: px + i as f32 * (cw3 + 8.0) + cw3,
-                            bottom: y + 26.0,
-                        };
-                        draw_chip(rc, vd.label(), cfg.vis_direction == vd);
-                        self.controls.push((rc, StudioControl::VisDir(vd)));
-                    }
-                    y += 36.0;
-
-                    draw_sec(&mut y, "РАСПОЛОЖЕНИЕ НА ПАНЕЛИ ЗАДАЧ");
-                    for (idx, tp) in TaskbarVisPlacement::ALL.iter().copied().enumerate() {
-                        let r = idx / 3;
-                        let c = idx % 3;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cw3 + 8.0),
-                            top: y + r as f32 * 31.0,
-                            right: px + c as f32 * (cw3 + 8.0) + cw3,
-                            bottom: y + r as f32 * 31.0 + 26.0,
-                        };
-                        draw_chip(rc, tp.label(), cfg.taskbar_vis_placement == tp);
-                        self.controls.push((rc, StudioControl::TaskbarVis(tp)));
-                    }
-                    y += 70.0;
-
-                    draw_sec(&mut y, "РАСПОЛОЖЕНИЕ В БОЛЬШОМ ПЛЕЕРЕ (POPUP)");
-                    for (idx, pp) in PopupVisPlacement::ALL.iter().copied().enumerate() {
-                        let r = idx / 3;
-                        let c = idx % 3;
-                        let rc = D2D_RECT_F {
-                            left: px + c as f32 * (cw3 + 8.0),
-                            top: y + r as f32 * 31.0,
-                            right: px + c as f32 * (cw3 + 8.0) + cw3,
-                            bottom: y + r as f32 * 31.0 + 26.0,
-                        };
-                        draw_chip(rc, pp.label(), cfg.popup_vis_placement == pp);
-                        self.controls.push((rc, StudioControl::PopupVis(pp)));
-                    }
-                    y += 72.0;
-
-                    draw_sec(&mut y, "ТОНКАЯ НАСТРОЙКА (ПЛАВНОСТЬ, ЧАСТОТЫ, ОТСТУП)");
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
-                        "Плавность (Smoothing)",
-                        &format!("{:.0}%", cfg.vis_smoothing * 100.0),
-                        (cfg.vis_smoothing - 0.15) / 0.79,
-                        SliderId::VisSmoothing,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
-                        "Охват частот (Бас..ВЧ)",
-                        &format!("{:.0}%", cfg.vis_high_freq * 100.0),
-                        (cfg.vis_high_freq - 0.20) / 0.80,
-                        SliderId::VisHighFreq,
-                    ));
-                    y += 42.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
-                        "Чувствительность",
-                        &format!("{:.0}%", cfg.vis_sensitivity * 100.0),
-                        (cfg.vis_sensitivity - 0.5) / 1.7,
-                        SliderId::VisSensitivity,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
-                        "Отступ внутри фото",
-                        &format!("{:.0} px", cfg.popup_vis_padding),
-                        cfg.popup_vis_padding / 24.0,
-                        SliderId::PopupVisPadding,
-                    ));
+                    draw_sec(&mut y, "Обложка и фон");
+                    draw_slider_card(
+                        &mut y,
+                        "Размер обложки",
+                        "Размер квадратной обложки трека в полноэкранном плеере",
+                        &format!("{} px", cfg.fs_cover_size),
+                        (cfg.fs_cover_size as f32 - 220.0) / 280.0,
+                        SliderId::FsCoverSize,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Пульсация фона от баса",
+                        "Сила мягкого дыхания градиентного фона в такт низким частотам",
+                        &format!("{:.0}%", cfg.fs_bass_pulse * 100.0),
+                        cfg.fs_bass_pulse,
+                        SliderId::FsBassPulse,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Размытие фона (Acrylic)",
+                        "Включает полупрозрачное размытие рабочего стола за полноэкранным плеером",
+                        cfg.fs_blur,
+                        StudioControl::ToggleFsBlur,
+                        &mut self.controls,
+                    );
                 }
                 3 => {
-                    // ==================== TAB 3: FULLSCREEN PLAYER ====================
-                    draw_page_title(&mut y, "Полноэкранный плеер");
-
-                    draw_sec(&mut y, "МАКЕТ ПОЛНОЭКРАННОГО РЕЖИМА");
-                    let cw3 = (pw - 16.0) / 3.0;
-                    for (i, fl) in FullscreenLayout::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (cw3 + 8.0),
-                            top: y,
-                            right: px + i as f32 * (cw3 + 8.0) + cw3,
-                            bottom: y + 32.0,
-                        };
-                        draw_chip(rc, fl.label(), cfg.fs_layout == fl);
-                        self.controls.push((rc, StudioControl::FsLayout(fl)));
-                    }
-                    y += 46.0;
-
-                    draw_sec(&mut y, "СТИЛЬ И РАСПОЛОЖЕНИЕ СПЕКТРА В ПОЛНОМ ЭКРАНЕ");
-                    let fw = (pw - 24.0) / 4.0;
-                    for (i, vm) in VisualizerMode::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (fw + 8.0),
-                            top: y,
-                            right: px + i as f32 * (fw + 8.0) + fw,
-                            bottom: y + 28.0,
-                        };
-                        draw_chip(rc, vm.label(), cfg.fs_vis_mode == vm);
-                        self.controls.push((rc, StudioControl::FsVisMode(vm)));
-                    }
-                    y += 35.0;
-
-                    for (i, fv) in FsVisPlacement::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (fw + 8.0),
-                            top: y,
-                            right: px + i as f32 * (fw + 8.0) + fw,
-                            bottom: y + 28.0,
-                        };
-                        draw_chip(rc, fv.label(), cfg.fs_vis_placement == fv);
-                        self.controls.push((rc, StudioControl::FsVis(fv)));
-                    }
-                    y += 40.0;
-
-                    draw_sec(&mut y, "РАЗМЕР ОБЛОЖКИ И РЕАКЦИЯ ФОНА НА БАС");
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        pw,
-                        "Размер обложки в полном экране",
-                        &format!("{} px", cfg.fs_cover_size),
-                        (cfg.fs_cover_size - 180) as f32 / 280.0,
-                        SliderId::FsCoverSize,
-                    ));
-                    y += 50.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        pw,
-                        "Сила пульсации фона от баса",
-                        &format!("{:.0}%", cfg.fs_bass_pulse * 100.0),
-                        cfg.fs_bass_pulse / 1.5,
-                        SliderId::FsBassPulse,
-                    ));
-                    y += 50.0;
-
-                    let r_fsb = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + col_w,
-                        bottom: y + 29.0,
-                    };
-                    let r_lt = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 29.0,
-                    };
-                    draw_chip(
-                        r_fsb,
-                        if cfg.fs_blur {
-                            "✓  Размытие фона (Acrylic)"
-                        } else {
-                            "○  Размытие фона (Acrylic)"
-                        },
-                        cfg.fs_blur,
+                    // ==================== TAB 3: ЗВУК И АНИМАЦИЯ ====================
+                    draw_sec(&mut y, "Настройки аудио-визуализатора");
+                    let tv_items: Vec<(&'static str, bool, StudioControl)> =
+                        TaskbarVisPlacement::ALL
+                            .iter()
+                            .copied()
+                            .map(|tv| {
+                                (
+                                    tv.label(),
+                                    cfg.taskbar_vis_placement == tv,
+                                    StudioControl::TaskbarVis(tv),
+                                )
+                            })
+                            .collect();
+                    draw_select_card(
+                        &mut y,
+                        30,
+                        "Визуализатор в мини-баре",
+                        "Где отображать спектр внутри мини-плеера на панели задач",
+                        cfg.taskbar_vis_placement.label(),
+                        tv_items,
+                        &mut self.controls,
                     );
-                    draw_chip(
-                        r_lt,
-                        if cfg.light_theme {
-                            "Тема RustyFiles: Светлая (#F5F5F7)"
-                        } else {
-                            "Тема RustyFiles: Тёмная (#1C1C1E)"
-                        },
-                        cfg.light_theme,
+                    let vm_items: Vec<(&'static str, bool, StudioControl)> = VisualizerMode::ALL
+                        .iter()
+                        .copied()
+                        .map(|vm| {
+                            (
+                                vm.label(),
+                                cfg.visualizer_mode == vm,
+                                StudioControl::Visualizer(vm),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        31,
+                        "Стиль мини-визуализатора",
+                        "Форма отображения спектра в мини-баре и поп-апе",
+                        cfg.visualizer_mode.label(),
+                        vm_items,
+                        &mut self.controls,
                     );
-                    self.controls.push((r_fsb, StudioControl::ToggleFsBlur));
-                    self.controls.push((r_lt, StudioControl::ToggleLightTheme));
-                }
-                _ => {
-                    // ==================== TAB 5: MACOS PHYSICS, VPN & HOTKEYS ====================
-                    draw_page_title(&mut y, "Физика macOS, VPN и Хоткеи");
+                    let vd_items: Vec<(&'static str, bool, StudioControl)> = VisDirection::ALL
+                        .iter()
+                        .copied()
+                        .map(|vd| {
+                            (
+                                vd.label(),
+                                cfg.vis_direction == vd,
+                                StudioControl::VisDir(vd),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        32,
+                        "Направление частот",
+                        "Откуда растут низкие и высокие частоты спектра",
+                        cfg.vis_direction.label(),
+                        vd_items,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Чувствительность к звуку",
+                        "Общее усиление реакции всех визуализаторов на громкость трека",
+                        &format!("{:.0}%", cfg.vis_sensitivity * 100.0),
+                        (cfg.vis_sensitivity - 0.4) / 2.6,
+                        SliderId::VisSensitivity,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Плавность движения",
+                        "Сглаживание переходов между кадрами (меньше — резче под бит)",
+                        &format!("{:.0}%", cfg.vis_smoothing * 100.0),
+                        cfg.vis_smoothing / 0.92,
+                        SliderId::VisSmoothing,
+                        &mut self.controls,
+                    );
 
-                    draw_sec(&mut y, "ФИЗИКА АНИМАЦИЙ (MACOS SPRING)");
-                    let aw = (pw - 24.0) / 4.0;
-                    for (i, ap) in AnimationProfile::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (aw + 8.0),
-                            top: y,
-                            right: px + i as f32 * (aw + 8.0) + aw,
-                            bottom: y + 29.0,
-                        };
-                        draw_chip(rc, ap.label(), cfg.anim_profile == ap);
-                        self.controls.push((rc, StudioControl::AnimProfile(ap)));
-                    }
-                    y += 38.0;
-
-                    self.controls.push(draw_slider(
-                        px,
-                        y,
-                        col_w,
+                    draw_sec(&mut y, "Физика анимаций (macOS Spring)");
+                    let ap_items: Vec<(&'static str, bool, StudioControl)> = AnimationProfile::ALL
+                        .iter()
+                        .copied()
+                        .map(|ap| {
+                            (
+                                ap.label(),
+                                cfg.anim_profile == ap,
+                                StudioControl::AnimProfile(ap),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        34,
+                        "Профиль анимации",
+                        "Характер пружинных переходов при открытии окон и наведении",
+                        cfg.anim_profile.label(),
+                        ap_items,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Скорость отклика",
+                        "Общая скорость всех анимаций интерфейса",
                         &format!("{:.0}%", cfg.anim_speed * 100.0),
                         (cfg.anim_speed - 0.5) / 1.5,
                         SliderId::AnimSpeed,
-                    ));
-                    self.controls.push(draw_slider(
-                        px + col_w + 16.0,
-                        y,
-                        col_w,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
                         "Упругость (Bounce)",
+                        "Сила пружинного отскока при появлении и нажатии кнопок",
                         &format!("{:.0}%", cfg.anim_bounce * 100.0),
                         (cfg.anim_bounce - 0.6) / 1.0,
                         SliderId::AnimBounce,
-                    ));
-                    y += 46.0;
-
-                    let r_he = D2D_RECT_F {
-                        left: px,
-                        top: y,
-                        right: px + pw,
-                        bottom: y + 28.0,
-                    };
-                    draw_chip(
-                        r_he,
-                        if cfg.hover_expand {
-                            "✓  Живое расширение капсулы при наведении (Dynamic Island)"
-                        } else {
-                            "○  Живое расширение капсулы при наведении (Dynamic Island)"
-                        },
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Живое расширение капсулы при наведении",
+                        "Плавный эффект Dynamic Island при наведении курсора на мини-плеер",
                         cfg.hover_expand,
+                        StudioControl::ToggleHoverExpand,
+                        &mut self.controls,
                     );
-                    self.controls.push((r_he, StudioControl::ToggleHoverExpand));
-                    y += 38.0;
+                }
+                4 => {
+                    // ==================== TAB 4: VPN ====================
+                    draw_sec(&mut y, "WireGuard / AmneziaWG");
+                    draw_toggle_card(
+                        &mut y,
+                        "Показывать кнопку VPN",
+                        "Быстрое включение и выключение туннеля WireGuard / AmneziaWG в один клик",
+                        cfg.enable_vpn,
+                        StudioControl::ToggleVpn,
+                        &mut self.controls,
+                    );
+                    draw_select_card(
+                        &mut y,
+                        40,
+                        "Расположение кнопки VPN",
+                        "Отдельная капсула рядом с плеером или встроенный значок внутри",
+                        if cfg.capsule_layout == CapsuleLayout::Split {
+                            "Отдельная кнопка"
+                        } else {
+                            "Внутри плеера"
+                        },
+                        vec![
+                            (
+                                "Отдельная кнопка",
+                                cfg.capsule_layout == CapsuleLayout::Split,
+                                StudioControl::SetCapsuleLayout(CapsuleLayout::Split),
+                            ),
+                            (
+                                "Внутри плеера",
+                                cfg.capsule_layout == CapsuleLayout::Unified,
+                                StudioControl::SetCapsuleLayout(CapsuleLayout::Unified),
+                            ),
+                        ],
+                        &mut self.controls,
+                    );
+                    let vb_items: Vec<(&'static str, bool, StudioControl)> = VpnBadgeStyle::ALL
+                        .iter()
+                        .copied()
+                        .map(|vb| {
+                            (
+                                vb.label(),
+                                cfg.vpn_badge_style == vb,
+                                StudioControl::SetVpnBadge(vb),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        41,
+                        "Вид кнопки VPN",
+                        "Комбинация иконки щита, текста статуса и индикатора",
+                        cfg.vpn_badge_style.label(),
+                        vb_items,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Зелёный фон при включённом VPN",
+                        "Подсвечивает капсулу VPN мягким изумрудным оттенком при активном подключении",
+                        cfg.vpn_green_bg,
+                        StudioControl::ToggleVpnGreenBg,
+                        &mut self.controls,
+                    );
+                }
+                5 => {
+                    // ==================== TAB 5: СОЧЕТАНИЯ КЛАВИШ ====================
+                    draw_toggle_card(
+                        &mut y,
+                        "Глобальные горячие клавиши",
+                        "Позволяют управлять воспроизведением из любых приложений и игр",
+                        cfg.enable_hotkeys,
+                        StudioControl::ToggleHotkeys,
+                        &mut self.controls,
+                    );
+                    y += 4.0;
 
-                    draw_sec(&mut y, "КНОПКА WIREGUARD / AMNEZIAWG VPN");
-                    let r_vpn = D2D_RECT_F {
+                    // Unified RustyFiles Keybindings Card (matching user screenshot!)
+                    let hks = [
+                        ("Пауза / Воспроизведение", &cfg.hk_play_pause, HotkeySlot::PlayPause),
+                        ("Следующий трек", &cfg.hk_next, HotkeySlot::Next),
+                        ("Предыдущий трек", &cfg.hk_prev, HotkeySlot::Prev),
+                        ("Полноэкранный плеер", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
+                    ];
+                    let header_h = 64.0f32;
+                    let row_h = 44.0f32;
+                    let card_h = header_h + hks.len() as f32 * row_h + 10.0;
+                    let card_rc = D2D_RECT_F {
                         left: px,
                         top: y,
-                        right: px + col_w,
-                        bottom: y + 27.0,
-                    };
-                    let r_split = D2D_RECT_F {
-                        left: px + col_w + 16.0,
-                        top: y,
                         right: px + pw,
-                        bottom: y + 27.0,
+                        bottom: y + card_h,
                     };
-                    draw_chip(
-                        r_vpn,
-                        if cfg.enable_vpn {
-                            "✓  Кнопка VPN: ВКЛ"
-                        } else {
-                            "○  Кнопка VPN: ВЫКЛ"
-                        },
-                        cfg.enable_vpn,
-                    );
-                    draw_chip(
-                        r_split,
-                        if cfg.capsule_layout == CapsuleLayout::Split {
-                            "Режим: Отдельная кнопка"
-                        } else {
-                            "Режим: Внутри плеера"
-                        },
-                        cfg.capsule_layout == CapsuleLayout::Split,
-                    );
-                    self.controls.push((r_vpn, StudioControl::ToggleVpn));
-                    self.controls.push((
-                        r_split,
-                        StudioControl::SetCapsuleLayout(
-                            if cfg.capsule_layout == CapsuleLayout::Split {
-                                CapsuleLayout::Unified
-                            } else {
-                                CapsuleLayout::Split
+                    if let Some(ref b) = card_bg_b {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: card_rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
                             },
-                        ),
-                    ));
-                    y += 40.0;
-                    let r_vbg = D2D_RECT_F {
-                        left: r_vpn.left,
-                        top: y,
-                        right: r_split.right,
-                        bottom: y + 32.0,
-                    };
-                    draw_chip(
-                        r_vbg,
-                        if cfg.vpn_green_bg {
-                            "✓  Зелёный фон при включённом VPN"
-                        } else {
-                            "○  Зелёный фон при включённом VPN: ВЫКЛ"
-                        },
-                        cfg.vpn_green_bg,
-                    );
-                    self.controls.push((r_vbg, StudioControl::ToggleVpnGreenBg));
-                    y += 40.0;
-                    y += 33.0;
-
-                    let vw4 = (pw - 18.0) / 4.0;
-                    for (i, vb) in VpnBadgeStyle::ALL.iter().copied().enumerate() {
-                        let rc = D2D_RECT_F {
-                            left: px + i as f32 * (vw4 + 6.0),
-                            top: y,
-                            right: px + i as f32 * (vw4 + 6.0) + vw4,
-                            bottom: y + 26.0,
-                        };
-                        draw_chip(rc, vb.label(), cfg.vpn_badge_style == vb);
-                        self.controls.push((rc, StudioControl::SetVpnBadge(vb)));
+                            b,
+                        );
                     }
-                    y += 36.0;
-
-                    draw_sec(&mut y, "ГЛОБАЛЬНЫЕ ГОРЯЧИЕ КЛАВИШИ (КЛИКНИ ДЛЯ ЗАПИСИ)");
-                    let hk_on_rc = D2D_RECT_F {
-                        left: px + pw - 104.0,
-                        top: y - 22.0,
-                        right: px + pw,
-                        bottom: y - 2.0,
-                    };
-                    draw_chip(
-                        hk_on_rc,
-                        if cfg.enable_hotkeys {
-                            "Хоткеи: ВКЛ"
-                        } else {
-                            "Хоткеи: ВЫКЛ"
-                        },
-                        cfg.enable_hotkeys,
-                    );
-                    self.controls.push((hk_on_rc, StudioControl::ToggleHotkeys));
-
-                    let hks = [
-                        ("Пауза / Плей", &cfg.hk_play_pause, HotkeySlot::PlayPause),
-                        ("След. трек", &cfg.hk_next, HotkeySlot::Next),
-                        ("Пред. трек", &cfg.hk_prev, HotkeySlot::Prev),
-                        ("Полный экран", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
-                    ];
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: card_rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    if let Some(ref tb) = title_b {
+                        let hw: Vec<u16> = "Сочетания клавиш".encode_utf16().collect();
+                        rt.DrawText(
+                            &hw,
+                            &self.sec_fmt,
+                            &D2D_RECT_F {
+                                left: card_rc.left + 16.0,
+                                top: card_rc.top + 14.0,
+                                right: card_rc.right - 16.0,
+                                bottom: card_rc.top + 34.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref db) = desc_b {
+                        let dw: Vec<u16> =
+                            "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена)."
+                                .encode_utf16()
+                                .collect();
+                        rt.DrawText(
+                            &dw,
+                            &self.desc_fmt,
+                            &D2D_RECT_F {
+                                left: card_rc.left + 16.0,
+                                top: card_rc.top + 36.0,
+                                right: card_rc.right - 16.0,
+                                bottom: card_rc.top + 56.0,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawLine(
+                            D2D_POINT_2F {
+                                x: card_rc.left + 1.0,
+                                y: card_rc.top + header_h,
+                            },
+                            D2D_POINT_2F {
+                                x: card_rc.right - 1.0,
+                                y: card_rc.top + header_h,
+                            },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
                     for (i, (name, val, slot)) in hks.into_iter().enumerate() {
-                        let r = i / 2;
-                        let c = i % 2;
-                        let hx = px + c as f32 * (col_w + 16.0);
-                        let hy = y + r as f32 * 33.0;
-                        let rc = D2D_RECT_F {
-                            left: hx,
-                            top: hy,
-                            right: hx + col_w,
-                            bottom: hy + 28.0,
-                        };
+                        let ry = card_rc.top + header_h + 6.0 + i as f32 * row_h;
+                        let rcy = ry + row_h * 0.5;
+                        if let Some(ref tb) = title_b {
+                            let nw: Vec<u16> = name.encode_utf16().collect();
+                            rt.DrawText(
+                                &nw,
+                                &self.lbl_fmt,
+                                &D2D_RECT_F {
+                                    left: card_rc.left + 18.0,
+                                    top: rcy - 9.5,
+                                    right: card_rc.right - 170.0,
+                                    bottom: rcy + 9.5,
+                                },
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
                         let rec = recording_hk == Some(slot);
-                        let label = if rec {
-                            format!("{}: [ Нажми... ]", name)
+                        let key_txt = if rec {
+                            "Нажмите клавиши...".to_string()
                         } else {
-                            format!("{}: {}", name, val)
+                            val.clone()
                         };
-                        draw_chip(rc, &label, rec);
-                        self.controls.push((rc, StudioControl::RecordHotkey(slot)));
+                        let kw = (key_txt.chars().count() as f32 * 8.0 + 24.0).clamp(90.0, 180.0);
+                        let krc = D2D_RECT_F {
+                            left: card_rc.right - kw - 16.0,
+                            top: rcy - 14.0,
+                            right: card_rc.right - 16.0,
+                            bottom: rcy + 14.0,
+                        };
+                        let khov = is_hov(krc);
+                        if let Ok(kb) = rt.CreateSolidColorBrush(
+                            &if rec {
+                                color(acc[0], acc[1], acc[2], 0.22)
+                            } else if khov {
+                                color(0.24, 0.24, 0.26, 0.99)
+                            } else {
+                                color(0.18, 0.18, 0.20, 0.99)
+                            },
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: krc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                &kb,
+                            );
+                        }
+                        if let Ok(kbr) = rt.CreateSolidColorBrush(
+                            &if rec {
+                                color(acc[0], acc[1], acc[2], 0.90)
+                            } else {
+                                color(1.0, 1.0, 1.0, 0.14)
+                            },
+                            None,
+                        ) {
+                            rt.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: krc,
+                                    radiusX: 5.0,
+                                    radiusY: 5.0,
+                                },
+                                &kbr,
+                                1.0,
+                                None,
+                            );
+                        }
+                        if let Some(ref tb) = title_b {
+                            let kw_str: Vec<u16> = key_txt.encode_utf16().collect();
+                            rt.DrawText(
+                                &kw_str,
+                                &self.chip_fmt,
+                                &krc,
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        self.controls.push((krc, StudioControl::RecordHotkey(slot)));
                     }
+                    y += card_h + 10.0;
+                }
+                _ => {
+                    // ==================== TAB 6: СИСТЕМА И ЭКРАН ====================
+                    draw_sec(&mut y, "Монитор и привязка");
+                    let mon_cnt = monitor_count.clamp(1, 4);
+                    let mon_labels = ["Монитор 1", "Монитор 2", "Монитор 3", "Монитор 4"];
+                    let cur_mon_idx = cfg.monitor_index.saturating_sub(1).min(mon_cnt - 1);
+                    let mon_items: Vec<(&'static str, bool, StudioControl)> = (0..mon_cnt)
+                        .map(|i| {
+                            (
+                                mon_labels[i],
+                                cfg.monitor_index == i + 1,
+                                StudioControl::Monitor(i + 1),
+                            )
+                        })
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        60,
+                        "Целевой монитор",
+                        "На каком экране отображается мини-плеер и полноэкранный режим",
+                        mon_labels[cur_mon_idx],
+                        mon_items,
+                        &mut self.controls,
+                    );
+                    draw_select_card(
+                        &mut y,
+                        61,
+                        "Режим позиционирования",
+                        "Привязка к краю экрана или свободное перетаскивание мышью",
+                        if cfg.position_mode == PositionMode::Anchor {
+                            "Привязка к краю"
+                        } else {
+                            "Свободный (drag)"
+                        },
+                        vec![
+                            (
+                                "Привязка к краю",
+                                cfg.position_mode == PositionMode::Anchor,
+                                StudioControl::SetPosMode(PositionMode::Anchor),
+                            ),
+                            (
+                                "Свободный (drag)",
+                                cfg.position_mode == PositionMode::Free,
+                                StudioControl::SetPosMode(PositionMode::Free),
+                            ),
+                        ],
+                        &mut self.controls,
+                    );
+                    let an_items: Vec<(&'static str, bool, StudioControl)> = AnchorEdge::ALL
+                        .iter()
+                        .copied()
+                        .map(|a| (a.label(), cfg.anchor == a, StudioControl::Anchor(a)))
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        62,
+                        "Точка привязки",
+                        "Угол или сторона экрана, от которой отсчитываются отступы",
+                        cfg.anchor.label(),
+                        an_items,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Отступ по горизонтали (X)",
+                        "Смещение мини-плеера от выбранного края по оси X",
+                        &format!("{} px", cfg.offset_x),
+                        (cfg.offset_x as f32 + 200.0) / 800.0,
+                        SliderId::OffsetX,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Отступ по вертикали (Y)",
+                        "Смещение мини-плеера от выбранного края по оси Y",
+                        &format!("{} px", cfg.offset_y),
+                        (cfg.offset_y as f32 + 40.0) / 140.0,
+                        SliderId::OffsetY,
+                        &mut self.controls,
+                    );
+
+                    draw_sec(&mut y, "Поведение и автозапуск");
+                    draw_toggle_card(
+                        &mut y,
+                        "Поверх панели задач",
+                        "Удерживает мини-плеер поверх панели задач RustyFiles и обычных окон",
+                        cfg.force_topmost,
+                        StudioControl::ToggleForceTopmost,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Скрывать в полноэкранных играх",
+                        "Автоматически прячет мини-плеер, если на том же мониторе открыта игра",
+                        cfg.hide_in_fullscreen,
+                        StudioControl::ToggleFsHide,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Запускать вместе с Windows",
+                        "Добавляет Usagi Island в автозагрузку текущего пользователя",
+                        cfg.autostart,
+                        StudioControl::ToggleAutostart,
+                        &mut self.controls,
+                    );
                 }
             }
 
-            if let Ok(rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.12), None) {
+            // Compute max scroll for this tab
+            let content_h = (y - start_y) + 16.0;
+            self.max_scroll = (content_h - view_h).max(0.0);
+            if self.scroll_y > self.max_scroll {
+                self.scroll_y = self.max_scroll;
+            }
+
+            // Subtle WinUI 3 scrollbar thumb on right edge
+            if self.max_scroll > 1.0 {
+                let sb_h = (view_h * (view_h / content_h)).clamp(32.0, view_h - 16.0);
+                let sb_y = view_top + (view_h - sb_h) * (self.scroll_y / self.max_scroll);
+                if let Ok(sbb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.22), None) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: dip_w - 8.0,
+                                top: sb_y,
+                                right: dip_w - 4.0,
+                                bottom: sb_y + sb_h,
+                            },
+                            radiusX: 2.0,
+                            radiusY: 2.0,
+                        },
+                        &sbb,
+                    );
+                }
+            }
+
+            rt.PopAxisAlignedClip();
+
+            // Floating WinUI 3 Select Dropdown Menu (rendered OUTSIDE clip, on top of everything!)
+            if let Some((anchor, items)) = pending_dropdown {
+                let item_h = 32.0f32;
+                let menu_h = items.len() as f32 * item_h + 8.0;
+                let menu_top = if anchor.bottom + 4.0 + menu_h > dip_h - 8.0 {
+                    (anchor.top - 4.0 - menu_h).max(8.0)
+                } else {
+                    anchor.bottom + 4.0
+                };
+                let menu_rc = D2D_RECT_F {
+                    left: anchor.left,
+                    top: menu_top,
+                    right: anchor.right,
+                    bottom: menu_top + menu_h,
+                };
+                if let Ok(mbg) = rt.CreateSolidColorBrush(&color(0.165, 0.165, 0.180, 0.99), None) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: menu_rc,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        },
+                        &mbg,
+                    );
+                }
+                if let Ok(mbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None) {
+                    rt.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: menu_rc,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        },
+                        &mbr,
+                        1.0,
+                        None,
+                    );
+                }
+                for (idx, (label, is_sel, ctrl)) in items.into_iter().enumerate() {
+                    let irc = D2D_RECT_F {
+                        left: menu_rc.left + 4.0,
+                        top: menu_rc.top + 4.0 + idx as f32 * item_h,
+                        right: menu_rc.right - 4.0,
+                        bottom: menu_rc.top + 4.0 + (idx as f32 + 1.0) * item_h - 2.0,
+                    };
+                    if is_sel || is_hov(irc) {
+                        if let Ok(hb) = rt.CreateSolidColorBrush(
+                            &if is_hov(irc) {
+                                color(1.0, 1.0, 1.0, 0.10)
+                            } else {
+                                color(1.0, 1.0, 1.0, 0.06)
+                            },
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: irc,
+                                    radiusX: 4.0,
+                                    radiusY: 4.0,
+                                },
+                                &hb,
+                            );
+                        }
+                    }
+                    if let Some(ref tb) = title_b {
+                        let tw: Vec<u16> = label.encode_utf16().collect();
+                        rt.DrawText(
+                            &tw,
+                            &self.lbl_fmt,
+                            &D2D_RECT_F {
+                                left: irc.left + 10.0,
+                                top: irc.top + 5.0,
+                                right: irc.right - 26.0,
+                                bottom: irc.bottom - 3.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if is_sel {
+                        if let Some(ref vb) = val_b {
+                            let cw: Vec<u16> = "✓".encode_utf16().collect();
+                            rt.DrawText(
+                                &cw,
+                                &self.val_fmt,
+                                &D2D_RECT_F {
+                                    left: irc.right - 24.0,
+                                    top: irc.top + 5.0,
+                                    right: irc.right - 8.0,
+                                    bottom: irc.bottom - 3.0,
+                                },
+                                vb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                    }
+                    self.controls.push((irc, ctrl));
+                }
+            }
+
+            if let Ok(rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {
                 rt.DrawRoundedRectangle(&win_rr, &rim, 1.0, None);
             }
         }
@@ -1550,27 +2133,21 @@ pub fn apply_slider_ratio(cfg: &mut AppConfig, id: SliderId, ratio: f32) {
     match id {
         SliderId::Width => cfg.width = (210.0 + r * 310.0).round() as i32,
         SliderId::Height => cfg.height = (34.0 + r * 30.0).round() as i32,
-        SliderId::Radius => cfg.corner_radius = (r * 26.0).round(),
-        SliderId::Opacity => cfg.opacity = ((0.35 + r * 0.65) * 100.0).round() / 100.0,
-        SliderId::BorderOpacity => cfg.border_opacity = ((r * 0.45) * 100.0).round() / 100.0,
-        SliderId::CoverGlow => cfg.cover_glow_strength = (r * 100.0).round() / 100.0,
-        SliderId::CapsuleGap => cfg.capsule_gap = (r * 28.0).round() as i32,
-        SliderId::OffsetX => cfg.offset_x = (r * 400.0).round() as i32,
-        SliderId::OffsetY => cfg.offset_y = (r * 140.0).round() as i32,
-        SliderId::PopupVisPadding => cfg.popup_vis_padding = (r * 24.0).round(),
-        SliderId::VisOpacity => cfg.vis_opacity = ((0.15 + r * 0.85) * 100.0).round() / 100.0,
-        SliderId::VisSensitivity => {
-            cfg.vis_sensitivity = ((0.5 + r * 1.7) * 100.0).round() / 100.0
-        }
-        SliderId::VisSmoothing => {
-            cfg.vis_smoothing = ((0.15 + r * 0.79) * 100.0).round() / 100.0
-        }
-        SliderId::VisHighFreq => {
-            cfg.vis_high_freq = ((0.20 + r * 0.80) * 100.0).round() / 100.0
-        }
-        SliderId::FsCoverSize => cfg.fs_cover_size = (180.0 + r * 280.0).round() as i32,
-        SliderId::FsBassPulse => cfg.fs_bass_pulse = ((r * 1.5) * 100.0).round() / 100.0,
-        SliderId::AnimSpeed => cfg.anim_speed = ((0.5 + r * 1.5) * 100.0).round() / 100.0,
-        SliderId::AnimBounce => cfg.anim_bounce = ((0.6 + r * 1.0) * 100.0).round() / 100.0,
+        SliderId::Radius => cfg.corner_radius = (6.0 + r * 18.0).round(),
+        SliderId::Opacity => cfg.opacity = 0.50 + r * 0.50,
+        SliderId::BorderOpacity => cfg.border_opacity = r * 0.40,
+        SliderId::CoverGlow => cfg.cover_glow_strength = r,
+        SliderId::CapsuleGap => cfg.capsule_gap = (2.0 + r * 22.0).round() as i32,
+        SliderId::OffsetX => cfg.offset_x = (-200.0 + r * 800.0).round() as i32,
+        SliderId::OffsetY => cfg.offset_y = (-40.0 + r * 140.0).round() as i32,
+        SliderId::VisSensitivity => cfg.vis_sensitivity = 0.4 + r * 2.6,
+        SliderId::VisSmoothing => cfg.vis_smoothing = r * 0.92,
+        SliderId::PopupVisHeight => cfg.popup_vis_height = (16.0 + r * 104.0).round(),
+        SliderId::FsVisHeight => cfg.fs_vis_height = (28.0 + r * 132.0).round(),
+        SliderId::VisOpacity => cfg.vis_opacity = 0.25 + r * 0.75,
+        SliderId::AnimSpeed => cfg.anim_speed = 0.5 + r * 1.5,
+        SliderId::AnimBounce => cfg.anim_bounce = 0.6 + r * 1.0,
+        SliderId::FsCoverSize => cfg.fs_cover_size = (220.0 + r * 280.0).round() as i32,
+        SliderId::FsBassPulse => cfg.fs_bass_pulse = r,
     }
 }

@@ -1357,7 +1357,13 @@ unsafe extern "system" fn island_wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
-                        if app.cfg.wheel_switch_track
+                        if hwnd == app.hwnd_studio {
+                            let step = -(delta as f32 / 120.0) * 56.0;
+                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                                .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
+                            app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_island
+                            && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
                         {
                             app.last_wheel_time = std::time::Instant::now();
@@ -1599,7 +1605,13 @@ unsafe extern "system" fn player_wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
-                        if app.cfg.wheel_switch_track
+                        if hwnd == app.hwnd_studio {
+                            let step = -(delta as f32 / 120.0) * 56.0;
+                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                                .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
+                            app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_island
+                            && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
                         {
                             app.last_wheel_time = std::time::Instant::now();
@@ -1855,7 +1867,13 @@ unsafe extern "system" fn studio_wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
-                        if app.cfg.wheel_switch_track
+                        if hwnd == app.hwnd_studio {
+                            let step = -(delta as f32 / 120.0) * 56.0;
+                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                                .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
+                            app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_island
+                            && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
                         {
                             app.last_wheel_time = std::time::Instant::now();
@@ -1901,10 +1919,15 @@ unsafe extern "system" fn studio_wnd_proc(
                     app.studio_recording_hk = None;
                     return;
                 };
+                let is_toggle_sel = matches!(ctrl, StudioControl::ToggleSelect(_));
+                if !is_toggle_sel {
+                    app.studio_renderer.open_select = None;
+                }
                 match ctrl {
                     StudioControl::Close => do_close = true,
                     StudioControl::Tab(idx) => {
                         app.studio_renderer.active_tab = idx;
+                        app.studio_renderer.scroll_y = 0.0;
                         app.studio_recording_hk = None;
                     }
                     StudioControl::Preset(st) => {
@@ -2136,6 +2159,13 @@ unsafe extern "system" fn studio_wnd_proc(
                         }
                     }
                     StudioControl::OpenJson => do_open_json = true,
+                    StudioControl::ToggleSelect(id) => {
+                        app.studio_renderer.open_select = if app.studio_renderer.open_select == Some(id) {
+                            None
+                        } else {
+                            Some(id)
+                        };
+                    }
                     _ => {}
                 }
             });
@@ -2261,7 +2291,13 @@ unsafe extern "system" fn menu_wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
-                        if app.cfg.wheel_switch_track
+                        if hwnd == app.hwnd_studio {
+                            let step = -(delta as f32 / 120.0) * 56.0;
+                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                                .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
+                            app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_island
+                            && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
                         {
                             app.last_wheel_time = std::time::Instant::now();

@@ -466,10 +466,14 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
     let mut last_track_change = Instant::now() - Duration::from_secs(10);
     let mut last_cover_recheck = Instant::now() - Duration::from_secs(10);
     let mut last_smtc_cover: Option<Vec<u8>> = None;
+    let mut last_palette: ([f32; 3], [f32; 3]) = ([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]);
+    let mut last_is_playing = false;
+    let mut last_play_toggle = Instant::now() - Duration::from_secs(10);
     let mut cover_ver: u64 = 0;
     let mut last_uia_poll = Instant::now() - Duration::from_secs(5);
     let mut last_modes_poll = Instant::now() - Duration::from_secs(5);
     let mut last_vol_poll = Instant::now() - Duration::from_secs(5);
+    let mut last_vol_app = String::new();
     let mut preferred_app: Option<String> = None;
     let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
 
@@ -498,7 +502,11 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 .SourceAppUserModelId()
                 .map(|h| h.to_string())
                 .unwrap_or_default();
-            let app_vol = if last_vol_poll.elapsed() >= Duration::from_millis(2000) {
+            let source_changed = app_id != last_vol_app;
+            let app_vol = if source_changed
+                || last_vol_poll.elapsed() >= Duration::from_millis(2000)
+            {
+                last_vol_app = app_id.clone();
                 last_vol_poll = Instant::now();
                 query_or_set_app_volume(&app_id, None)
             } else {
@@ -556,7 +564,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
 
             let mut live_modes: Option<(bool, u8)> = None;
             if kind != DesktopPlayerKind::Other
-                && last_modes_poll.elapsed() >= Duration::from_millis(2500)
+                && (source_changed || last_modes_poll.elapsed() >= Duration::from_millis(2500))
             {
                 last_modes_poll = Instant::now();
                 live_modes = query_desktop_playback_modes(kind);
@@ -564,7 +572,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let mut got_uia_timeline = false;
             if dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other
-                && last_uia_poll.elapsed() >= Duration::from_millis(2000)
+                && (source_changed || last_uia_poll.elapsed() >= Duration::from_millis(2000))
             {
                 last_uia_poll = Instant::now();
                 if let Some((u_pos, u_dur)) = query_desktop_timeline(kind) {
@@ -612,9 +620,9 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 }
                 cover_ver = cover_ver.wrapping_add(1);
 
-                // Only query iTunes/Deezer fallback when SMTC provides NO thumbnail at all
-                // (never overwrite a real SoundCloud/remix cover with an unrelated search result!)
-                if bytes.is_none() && !title.trim().is_empty() {
+                // Upgrade low-res SMTC thumbnails with verified 600x600 / 1000x1000 HD covers
+                // (hd_cover verifies title + artist match so SoundCloud remixes never get wrong covers!)
+                if !title.trim().is_empty() {
                     static HD_CACHE: std::sync::OnceLock<
                         Arc<Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>,
                     > = std::sync::OnceLock::new();
@@ -632,10 +640,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                             let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
                                 .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
                             if let Ok(mut g) = st_ref.lock() {
-                                if g.title == t_clone
-                                    && g.artist == a_clone
-                                    && g.cover_bytes.is_none()
-                                {
+                                if g.title == t_clone && g.artist == a_clone {
                                     g.cover_bytes = Some(hd_bytes);
                                     g.cover_version = g.cover_version.wrapping_add(1);
                                     g.accent_rgb = acc_hd;
@@ -648,7 +653,8 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 let (acc, sec) = bytes
                     .as_deref()
                     .and_then(extract_cover_palette)
-                    .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
+                    .unwrap_or(last_palette);
+                last_palette = (acc, sec);
                 new_cover = Some((bytes, acc, sec));
             } else if should_recheck_thumb {
                 last_cover_recheck = Instant::now();
@@ -659,12 +665,23 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                     let (acc, sec) = bytes
                         .as_deref()
                         .and_then(extract_cover_palette)
-                        .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
+                        .unwrap_or(last_palette);
+                    last_palette = (acc, sec);
                     new_cover = Some((bytes, acc, sec));
                 }
             }
 
             if let Ok(mut guard) = state.lock() {
+                let play_toggled = !track_changed && !source_changed && (is_playing != last_is_playing);
+                if play_toggled {
+                    // Freeze exact live position BEFORE updating guard.is_playing so stale SMTC Position/LastUpdatedTime never jumps!
+                    let frozen = guard.live_position_secs();
+                    guard.position_secs = frozen;
+                    guard.sample_instant = Some(Instant::now());
+                    last_play_toggle = Instant::now();
+                }
+                last_is_playing = is_playing;
+
                 guard.has_session = true;
                 guard.is_playing = is_playing;
                 guard.source_display_name = friendly_app_name(&app_id);
@@ -689,19 +706,21 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 guard.artist = artist;
                 guard.album = album;
 
-                if track_changed {
+                if track_changed || source_changed {
                     // NEVER inherit stale duration/position from a previous app (like a 27-min YouTube tab!)
                     guard.position_secs = pos_secs;
                     guard.duration_secs = dur_secs;
                     guard.sample_instant = Some(Instant::now());
                 } else if dur_secs > 0.5 {
-                    let drift = (pos_secs - guard.live_position_secs()).abs();
-                    if got_uia_timeline || !is_playing || drift > 1.3 || guard.sample_instant.is_none()
-                    {
-                        guard.position_secs = pos_secs;
-                        guard.sample_instant = Some(Instant::now());
-                    }
                     guard.duration_secs = dur_secs;
+                    // Skip SMTC timeline resync for 1.5s right after Play/Pause toggle to prevent jump!
+                    if !play_toggled && last_play_toggle.elapsed() >= Duration::from_millis(1500) {
+                        let drift = (pos_secs - guard.live_position_secs()).abs();
+                        if got_uia_timeline || drift > 1.8 || guard.sample_instant.is_none() {
+                            guard.position_secs = pos_secs;
+                            guard.sample_instant = Some(Instant::now());
+                        }
+                    }
                 } else if kind == DesktopPlayerKind::Other {
                     // App explicitly stopped reporting a timeline
                     guard.position_secs = 0.0;
