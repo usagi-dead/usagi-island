@@ -331,6 +331,9 @@ fn extract_cover_palette(bytes: &[u8]) -> Option<([f32; 3], [f32; 3])> {
     }
 }
 
+static LAST_SEEK: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_VOL_SET: Mutex<Option<Instant>> = Mutex::new(None);
+
 fn dispatch_cmd(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
     state: &Arc<Mutex<MediaState>>,
@@ -372,6 +375,9 @@ fn dispatch_cmd(
 
     match cmd {
         MediaCommand::SetVolume(v) => {
+            if let Ok(mut lv) = LAST_VOL_SET.lock() {
+                *lv = Some(Instant::now());
+            }
             if let Some(new_v) = query_or_set_app_volume(&app_id, Some(v)) {
                 if let Ok(mut g) = state.lock() {
                     g.app_volume = Some(new_v);
@@ -456,6 +462,9 @@ fn dispatch_cmd(
                     g.position_secs = target_secs;
                     g.sample_instant = Some(Instant::now());
                 }
+                if let Ok(mut ls) = LAST_SEEK.lock() {
+                    *ls = Some(Instant::now());
+                }
             }
         }
     }
@@ -503,8 +512,14 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 .map(|h| h.to_string())
                 .unwrap_or_default();
             let source_changed = app_id != last_vol_app;
-            let app_vol = if source_changed
-                || last_vol_poll.elapsed() >= Duration::from_millis(2000)
+            let vol_locked = LAST_VOL_SET
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .map(|t| t.elapsed() < Duration::from_millis(1500))
+                .unwrap_or(false);
+            let app_vol = if !vol_locked
+                && (source_changed || last_vol_poll.elapsed() >= Duration::from_millis(2000))
             {
                 last_vol_app = app_id.clone();
                 last_vol_poll = Instant::now();
@@ -572,7 +587,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let mut got_uia_timeline = false;
             if dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other
-                && (source_changed || last_uia_poll.elapsed() >= Duration::from_millis(2000))
+                && (source_changed || last_uia_poll.elapsed() >= Duration::from_millis(800))
             {
                 last_uia_poll = Instant::now();
                 if let Some((u_pos, u_dur)) = query_desktop_timeline(kind) {
@@ -713,8 +728,17 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                     guard.sample_instant = Some(Instant::now());
                 } else if dur_secs > 0.5 {
                     guard.duration_secs = dur_secs;
-                    // Skip SMTC timeline resync for 1.5s right after Play/Pause toggle to prevent jump!
-                    if !play_toggled && last_play_toggle.elapsed() >= Duration::from_millis(1500) {
+                    // Skip SMTC timeline resync for 1.5s right after Play/Pause toggle or Seek to prevent jump!
+                    let recently_sought = LAST_SEEK
+                        .lock()
+                        .ok()
+                        .and_then(|g| *g)
+                        .map(|t| t.elapsed() < Duration::from_millis(1500))
+                        .unwrap_or(false);
+                    if !play_toggled
+                        && !recently_sought
+                        && last_play_toggle.elapsed() >= Duration::from_millis(1500)
+                    {
                         let drift = (pos_secs - guard.live_position_secs()).abs();
                         if got_uia_timeline || drift > 1.8 || guard.sample_instant.is_none() {
                             guard.position_secs = pos_secs;

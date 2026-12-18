@@ -108,6 +108,9 @@ pub enum StudioControl {
     CheckOrInstallUpdate,
     OpenJson,
     ToggleSelect(usize),
+    ResetTab(usize),
+    ResetSlider(SliderId),
+    ResetHotkey(HotkeySlot),
 }
 
 pub struct SettingsStudioRenderer {
@@ -273,13 +276,13 @@ impl SettingsStudioRenderer {
                 radiusX: 10.0,
                 radiusY: 10.0,
             };
-            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.110, 0.110, 0.118, 0.99), None) {
+            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.110, 0.110, 0.118, 1.0), None) {
                 rt.FillRoundedRectangle(&win_rr, &bg);
             }
 
             // WinUI 3 / RustyFiles NavigationView sidebar (#18181A)
             let side_w = 214.0f32;
-            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.094, 0.094, 0.102, 0.99), None) {
+            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.094, 0.094, 0.102, 1.0), None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -921,9 +924,9 @@ impl SettingsStudioRenderer {
                             &vw,
                             &self.val_fmt,
                             &D2D_RECT_F {
-                                left: rc.right - 88.0,
+                                left: rc.right - 112.0,
                                 top: rc.top + 10.0,
-                                right: rc.right - 16.0,
+                                right: rc.right - 38.0,
                                 bottom: rc.top + 28.0,
                             },
                             vb,
@@ -931,6 +934,30 @@ impl SettingsStudioRenderer {
                             Default::default(),
                         );
                     }
+                    // Per-item reset button (↺)
+                    let rst_rc = D2D_RECT_F {
+                        left: rc.right - 32.0,
+                        top: rc.top + 8.0,
+                        right: rc.right - 12.0,
+                        bottom: rc.top + 28.0,
+                    };
+                    let rhov = is_hov(rst_rc);
+                    if rhov {
+                        if let Ok(rb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT { rect: rst_rc, radiusX: 4.0, radiusY: 4.0 },
+                                &rb,
+                            );
+                        }
+                    }
+                    if let Ok(rfg) = rt.CreateSolidColorBrush(
+                        &if rhov { color(1.0, 1.0, 1.0, 0.95) } else { color(0.68, 0.70, 0.76, 0.65) },
+                        None,
+                    ) {
+                        let rw: Vec<u16> = "↺".encode_utf16().collect();
+                        rt.DrawText(&rw, &self.chip_fmt, &rst_rc, &rfg, Default::default(), Default::default());
+                    }
+                    ctrls.push((rst_rc, StudioControl::ResetSlider(sid)));
                     let ty = rc.top + 50.0;
                     let trc = D2D_RECT_F {
                         left: rc.left + 16.0,
@@ -2178,12 +2205,35 @@ impl SettingsStudioRenderer {
                             val.clone()
                         };
                         let kw = (key_txt.chars().count() as f32 * 8.0 + 24.0).clamp(90.0, 180.0);
+                        let hk_rst_rc = D2D_RECT_F {
+                            left: card_rc.right - 38.0,
+                            top: rcy - 12.0,
+                            right: card_rc.right - 14.0,
+                            bottom: rcy + 12.0,
+                        };
                         let krc = D2D_RECT_F {
-                            left: card_rc.right - kw - 16.0,
+                            left: hk_rst_rc.left - kw - 8.0,
                             top: rcy - 14.0,
-                            right: card_rc.right - 16.0,
+                            right: hk_rst_rc.left - 8.0,
                             bottom: rcy + 14.0,
                         };
+                        let hrhov = is_hov(hk_rst_rc);
+                        if hrhov {
+                            if let Ok(rb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT { rect: hk_rst_rc, radiusX: 4.0, radiusY: 4.0 },
+                                    &rb,
+                                );
+                            }
+                        }
+                        if let Ok(rfg) = rt.CreateSolidColorBrush(
+                            &if hrhov { color(1.0, 1.0, 1.0, 0.95) } else { color(0.68, 0.70, 0.76, 0.65) },
+                            None,
+                        ) {
+                            let rw: Vec<u16> = "↺".encode_utf16().collect();
+                            rt.DrawText(&rw, &self.chip_fmt, &hk_rst_rc, &rfg, Default::default(), Default::default());
+                        }
+                        self.controls.push((hk_rst_rc, StudioControl::ResetHotkey(slot)));
                         let khov = is_hov(krc);
                         if let Ok(kb) = rt.CreateSolidColorBrush(
                             &if rec {
@@ -2345,6 +2395,106 @@ impl SettingsStudioRenderer {
                         &mut self.controls,
                     );
                 }
+            }
+
+            // Reset this page to defaults card at the bottom of every tab (RustyFiles style)
+            y += 10.0;
+            {
+                let desc_txt = "Параметры на этой вкладке вернутся к значениям по умолчанию; настройки других страниц не изменятся.";
+                let text_w = (pw - 16.0 - 14.0 - 116.0 - 12.0).max(80.0);
+                let desc_h = measure_desc_h(desc_txt, text_w);
+                let ch = (33.0 + desc_h + 13.0).max(62.0);
+                let crc = D2D_RECT_F {
+                    left: px,
+                    top: y,
+                    right: px + pw,
+                    bottom: y + ch,
+                };
+                if crc.bottom > view_top && crc.top < view_bottom {
+                    if let Some(ref b) = card_bg_b {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: crc, radiusX: 6.0, radiusY: 6.0 },
+                            b,
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: crc, radiusX: 6.0, radiusY: 6.0 },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    let btn_cy = crc.top + ch * 0.5;
+                    let btn_rc = D2D_RECT_F {
+                        left: crc.right - 126.0,
+                        top: btn_cy - 15.0,
+                        right: crc.right - 14.0,
+                        bottom: btn_cy + 15.0,
+                    };
+                    if let Some(ref tb) = title_b {
+                        let tw: Vec<u16> = "Сбросить эту страницу к значениям по умолчанию"
+                            .encode_utf16()
+                            .collect();
+                        rt.DrawText(
+                            &tw,
+                            &self.lbl_fmt,
+                            &D2D_RECT_F {
+                                left: crc.left + 16.0,
+                                top: crc.top + 11.0,
+                                right: btn_rc.left - 12.0,
+                                bottom: crc.top + 30.0,
+                            },
+                            tb,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    if let Some(ref db) = desc_b {
+                        let dw: Vec<u16> = desc_txt.encode_utf16().collect();
+                        rt.DrawText(
+                            &dw,
+                            &self.desc_fmt,
+                            &D2D_RECT_F {
+                                left: crc.left + 16.0,
+                                top: crc.top + 31.0,
+                                right: btn_rc.left - 12.0,
+                                bottom: crc.bottom - 8.0,
+                            },
+                            db,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                    let bhov = is_hov(btn_rc);
+                    if let Ok(bb) = rt.CreateSolidColorBrush(
+                        &if bhov {
+                            color(0.90, 0.28, 0.32, 0.28)
+                        } else {
+                            color(0.18, 0.18, 0.20, 1.0)
+                        },
+                        None,
+                    ) {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: btn_rc, radiusX: 5.0, radiusY: 5.0 },
+                            &bb,
+                        );
+                    }
+                    if let Some(ref br) = card_br_b {
+                        rt.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: btn_rc, radiusX: 5.0, radiusY: 5.0 },
+                            br,
+                            1.0,
+                            None,
+                        );
+                    }
+                    if let Some(ref tb) = title_b {
+                        let bw: Vec<u16> = "Сбросить".encode_utf16().collect();
+                        rt.DrawText(&bw, &self.chip_fmt, &btn_rc, tb, Default::default(), Default::default());
+                    }
+                    self.controls.push((btn_rc, StudioControl::ResetTab(self.active_tab)));
+                }
+                y += ch + 6.0;
             }
 
             // Compute max scroll for this tab

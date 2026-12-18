@@ -848,6 +848,22 @@ impl IslandRenderer {
         };
         let base_a = cfg.opacity.clamp(0.35, 1.0);
 
+        if cfg.light_theme {
+            // Crisp Light Theme surface for ALL presets (#F5F5F7 base with subtle preset character)
+            let bg_c = match cfg.style {
+                VisualStyle::ImmersiveGlow => color(
+                    0.92 + acc[0] * 0.06,
+                    0.92 + acc[1] * 0.06,
+                    0.94 + acc[2] * 0.05,
+                    base_a,
+                ),
+                VisualStyle::MacOsDynamic => color(0.975, 0.975, 0.985, base_a),
+                _ => color(0.961, 0.961, 0.969, base_a),
+            };
+            if let Ok(bg) = rt.CreateSolidColorBrush(&bg_c, None) {
+                rt.FillRoundedRectangle(&rr, &bg);
+            }
+        } else {
         match cfg.style {
             VisualStyle::WindhawkClassic | VisualStyle::MacOsDynamic => {
                 // Clean deep matte obsidian (#141519) matching Windhawk Screenshot 1 & macOS Dynamic Island
@@ -939,6 +955,7 @@ impl IslandRenderer {
                     }
                 }
             }
+        }
         }
 
         // Ambient radial cover glow on the left of the media capsule
@@ -1105,7 +1122,16 @@ impl IslandRenderer {
         let show_media = cfg.enable_media && !(cfg.hide_when_no_media && !media.has_session);
         let is_split =
             cfg.enable_vpn && (cfg.capsule_layout == CapsuleLayout::Split || !show_media);
-        let split_vpn_w = cfg.split_vpn_width() as f32;
+        let split_vpn_w = if is_split {
+            match cfg.vpn_badge_style {
+                VpnBadgeStyle::FullBadge => 100.0,
+                VpnBadgeStyle::IconText => 88.0,
+                VpnBadgeStyle::TextOnly => 70.0,
+                VpnBadgeStyle::IconOnly => (cfg.height.max(38)) as f32,
+            }
+        } else {
+            0.0
+        };
         let media_base_w = if show_media {
             cfg.width as f32
         } else {

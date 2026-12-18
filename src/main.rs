@@ -794,7 +794,15 @@ fn execute_set_player_mode(mode: PlayerMode) {
                         }
                     });
                 }
-                let _ = SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SET_WINDOW_POS_FLAGS(0));
+                let _ = SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    w,
+                    hgt,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+                );
                 let _ = ShowWindow(h, SW_SHOW);
                 let _ = SetForegroundWindow(h);
             }
@@ -2211,6 +2219,125 @@ unsafe extern "system" fn studio_wnd_proc(
                                 let _ = app.cfg.save();
                             }
                         }
+                    }
+                    StudioControl::ResetSlider(sid) => {
+                        let def = AppConfig::default();
+                        match sid {
+                            SliderId::Width => app.cfg.width = def.width,
+                            SliderId::Height => app.cfg.height = def.height,
+                            SliderId::Radius => app.cfg.corner_radius = def.corner_radius,
+                            SliderId::Opacity => app.cfg.opacity = def.opacity,
+                            SliderId::BorderOpacity => app.cfg.border_opacity = def.border_opacity,
+                            SliderId::CoverGlow => app.cfg.cover_glow_strength = def.cover_glow_strength,
+                            SliderId::CapsuleGap => app.cfg.capsule_gap = def.capsule_gap,
+                            SliderId::OffsetX => app.cfg.offset_x = def.offset_x,
+                            SliderId::OffsetY => app.cfg.offset_y = def.offset_y,
+                            SliderId::VisSensitivity => app.cfg.vis_sensitivity = def.vis_sensitivity,
+                            SliderId::VisSmoothing => app.cfg.vis_smoothing = def.vis_smoothing,
+                            SliderId::PopupVisHeight => app.cfg.popup_vis_height = def.popup_vis_height,
+                            SliderId::FsVisHeight => app.cfg.fs_vis_height = def.fs_vis_height,
+                            SliderId::VisOpacity => app.cfg.vis_opacity = def.vis_opacity,
+                            SliderId::AnimSpeed => app.cfg.anim_speed = def.anim_speed,
+                            SliderId::AnimBounce => app.cfg.anim_bounce = def.anim_bounce,
+                            SliderId::FsCoverSize => app.cfg.fs_cover_size = def.fs_cover_size,
+                            SliderId::FsBassPulse => app.cfg.fs_bass_pulse = def.fs_bass_pulse,
+                        }
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::ResetHotkey(slot) => {
+                        let def = AppConfig::default();
+                        match slot {
+                            HotkeySlot::PlayPause => app.cfg.hk_play_pause = def.hk_play_pause,
+                            HotkeySlot::Next => app.cfg.hk_next = def.hk_next,
+                            HotkeySlot::Prev => app.cfg.hk_prev = def.hk_prev,
+                            HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = def.hk_fullscreen,
+                        }
+                        apply_hotkeys(app.hwnd_island, &app.cfg);
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ResetTab(tab) => {
+                        let def = AppConfig::default();
+                        match tab {
+                            0 => {
+                                app.cfg.light_theme = def.light_theme;
+                                app.cfg.style = def.style;
+                                app.cfg.hover_controls = def.hover_controls;
+                                app.cfg.cover_click_play_pause = def.cover_click_play_pause;
+                                app.cfg.wheel_switch_track = def.wheel_switch_track;
+                                app.cfg.hide_when_no_media = def.hide_when_no_media;
+                                app.cfg.dynamic_cover_tint = def.dynamic_cover_tint;
+                                app.cfg.show_progress_bar = def.show_progress_bar;
+                                app.cfg.progress_glow = def.progress_glow;
+                                app.cfg.marquee_titles = def.marquee_titles;
+                                app.cfg.show_border = def.show_border;
+                                app.cfg.width = def.width;
+                                app.cfg.height = def.height;
+                                app.cfg.corner_radius = def.corner_radius;
+                                app.cfg.opacity = def.opacity;
+                                app.cfg.border_opacity = def.border_opacity;
+                                app.cfg.cover_glow_strength = def.cover_glow_strength;
+                                app.cfg.capsule_gap = def.capsule_gap;
+                                sync_island = Some(app.hwnd_island);
+                            }
+                            1 => {
+                                app.cfg.popup_placement = def.popup_placement;
+                                app.cfg.popup_anim_dir = def.popup_anim_dir;
+                                app.cfg.popup_blur = def.popup_blur;
+                                app.cfg.popup_fluent_card = def.popup_fluent_card;
+                                app.cfg.popup_border = def.popup_border;
+                                app.cfg.popup_show_volume = def.popup_show_volume;
+                                app.cfg.popup_vis_placement = def.popup_vis_placement;
+                                app.cfg.popup_vis_height = def.popup_vis_height;
+                            }
+                            2 => {
+                                app.cfg.fs_layout = def.fs_layout;
+                                app.cfg.fs_vis_mode = def.fs_vis_mode;
+                                app.cfg.fs_vis_height = def.fs_vis_height;
+                                app.cfg.fs_cover_size = def.fs_cover_size;
+                                app.cfg.fs_bass_pulse = def.fs_bass_pulse;
+                                app.cfg.fs_blur = def.fs_blur;
+                            }
+                            3 => {
+                                app.cfg.taskbar_vis_placement = def.taskbar_vis_placement;
+                                app.cfg.visualizer_mode = def.visualizer_mode;
+                                app.cfg.vis_direction = def.vis_direction;
+                                app.cfg.vis_sensitivity = def.vis_sensitivity;
+                                app.cfg.vis_smoothing = def.vis_smoothing;
+                                app.cfg.anim_profile = def.anim_profile;
+                                app.cfg.anim_speed = def.anim_speed;
+                                app.cfg.anim_bounce = def.anim_bounce;
+                                app.cfg.hover_expand = def.hover_expand;
+                            }
+                            4 => {
+                                app.cfg.enable_vpn = def.enable_vpn;
+                                app.cfg.capsule_layout = def.capsule_layout;
+                                app.cfg.vpn_badge_style = def.vpn_badge_style;
+                                app.cfg.vpn_green_bg = def.vpn_green_bg;
+                                app.cfg.vpn_split_mode = def.vpn_split_mode;
+                                app.cfg.vpn_split_apps = def.vpn_split_apps;
+                                sync_island = Some(app.hwnd_island);
+                            }
+                            5 => {
+                                app.cfg.enable_hotkeys = def.enable_hotkeys;
+                                app.cfg.hk_play_pause = def.hk_play_pause;
+                                app.cfg.hk_next = def.hk_next;
+                                app.cfg.hk_prev = def.hk_prev;
+                                app.cfg.hk_fullscreen = def.hk_fullscreen;
+                                apply_hotkeys(app.hwnd_island, &app.cfg);
+                            }
+                            _ => {
+                                app.cfg.monitor_index = def.monitor_index;
+                                app.cfg.position_mode = def.position_mode;
+                                app.cfg.anchor = def.anchor;
+                                app.cfg.offset_x = def.offset_x;
+                                app.cfg.offset_y = def.offset_y;
+                                app.cfg.force_topmost = def.force_topmost;
+                                app.cfg.hide_in_fullscreen = def.hide_in_fullscreen;
+                                sync_island = Some(app.hwnd_island);
+                            }
+                        }
+                        let _ = app.cfg.save();
                     }
                     _ => {}
                 }
