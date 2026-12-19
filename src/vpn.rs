@@ -7,20 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 static VPN_CACHED: AtomicBool = AtomicBool::new(false);
-static VPN_POLLING: AtomicBool = AtomicBool::new(false);
 
-/// Non-blocking VPN status check for the 60fps UI thread (0ms stall!).
-/// Refreshes the cached status asynchronously on a background thread.
-pub fn is_vpn_connected_cached(conf_path: &str, explicit_name: &str) -> bool {
-    if !VPN_POLLING.swap(true, Ordering::AcqRel) {
-        let c = conf_path.to_string();
-        let n = explicit_name.to_string();
-        std::thread::spawn(move || {
-            let res = is_vpn_connected(&c, &n);
-            VPN_CACHED.store(res, Ordering::Release);
-            VPN_POLLING.store(false, Ordering::Release);
-        });
-    }
+/// Checks VPN status once (used at startup and right after a manual toggle click).
+pub fn refresh_vpn_status(conf_path: &str, explicit_name: &str) -> bool {
+    let res = is_vpn_connected(conf_path, explicit_name);
+    VPN_CACHED.store(res, Ordering::Release);
+    res
+}
+
+/// Pure O(1) atomic read for the 60fps UI thread — zero background polling, 0% CPU!
+pub fn is_vpn_connected_cached() -> bool {
     VPN_CACHED.load(Ordering::Acquire)
 }
 use windows::core::PCWSTR;
@@ -274,6 +270,7 @@ pub fn toggle_vpn_with_cfg(cfg: &AppConfig) {
                     .arg("disconnect")
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
+                VPN_CACHED.store(false, Ordering::Release);
                 return;
             }
             if let Some(orig) = resolve_vpn_conf(&cfg.vpn_conf_path) {
@@ -299,6 +296,7 @@ pub fn toggle_vpn_with_cfg(cfg: &AppConfig) {
                             .args(["connect", "usagi_split", "-exit"])
                             .creation_flags(CREATE_NO_WINDOW)
                             .status();
+                        refresh_vpn_status(&cfg.vpn_conf_path, &cfg.vpn_tunnel_name);
                         return;
                     }
                 }
@@ -306,6 +304,8 @@ pub fn toggle_vpn_with_cfg(cfg: &AppConfig) {
         }
     }
     toggle_vpn(&cfg.vpn_exe_path, &cfg.vpn_conf_path, &cfg.vpn_tunnel_name);
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    refresh_vpn_status(&cfg.vpn_conf_path, &cfg.vpn_tunnel_name);
 }
 
 pub fn is_vpn_connected(conf_path: &str, explicit_name: &str) -> bool {

@@ -577,13 +577,8 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 Err(_) => (0.0, 0.0),
             };
 
-            let mut live_modes: Option<(bool, u8)> = None;
-            if kind != DesktopPlayerKind::Other
-                && (source_changed || last_modes_poll.elapsed() >= Duration::from_millis(2500))
-            {
-                last_modes_poll = Instant::now();
-                live_modes = query_desktop_playback_modes(kind);
-            }
+            let live_modes: Option<(bool, u8)> = None;
+            let _ = &mut last_modes_poll;
             let mut got_uia_timeline = false;
             if dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other

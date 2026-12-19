@@ -1610,8 +1610,7 @@ impl ExpandedPlayerRenderer {
                     bottom: ctrl_cy + aux_sz * 0.5,
                 };
 
-                let show_shuf_rep = media.source_display_name == "SoundCloud"
-                    || media.source_display_name == "Яндекс Музыка";
+                let show_shuf_rep = false;
                 zones.play_pause = play_r;
                 zones.prev = prev_r;
                 zones.next = next_r;
@@ -2518,8 +2517,7 @@ impl ExpandedPlayerRenderer {
                     right: next_r.right + gap + aux_sz,
                     bottom: y + aux_sz * 0.5,
                 };
-                let show_shuf_rep = media.source_display_name == "SoundCloud"
-                    || media.source_display_name == "Яндекс Музыка";
+                let show_shuf_rep = false;
                 zones.play_pause = play_r;
                 zones.prev = prev_r;
                 zones.next = next_r;
@@ -2593,28 +2591,30 @@ impl ExpandedPlayerRenderer {
                     color(1.0, 1.0, 1.0, 0.94 * alpha),
                 );
 
-                icons.draw_shuffle(
-                    factory,
-                    rt,
-                    shuf_r,
-                    if is_fs { 19.0 } else { 16.5 },
-                    if media.shuffle_active {
-                        color(acc[0], acc[1], acc[2], alpha)
-                    } else {
-                        color(1.0, 1.0, 1.0, 0.55 * alpha)
-                    },
-                );
-                icons.draw_repeat(
-                    factory,
-                    rt,
-                    rep_r,
-                    if is_fs { 19.0 } else { 16.5 },
-                    if media.repeat_mode > 0 {
-                        color(acc[0], acc[1], acc[2], alpha)
-                    } else {
-                        color(1.0, 1.0, 1.0, 0.55 * alpha)
-                    },
-                );
+                if show_shuf_rep {
+                    icons.draw_shuffle(
+                        factory,
+                        rt,
+                        shuf_r,
+                        if is_fs { 19.0 } else { 16.5 },
+                        if media.shuffle_active {
+                            color(acc[0], acc[1], acc[2], alpha)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.55 * alpha)
+                        },
+                    );
+                    icons.draw_repeat(
+                        factory,
+                        rt,
+                        rep_r,
+                        if is_fs { 19.0 } else { 16.5 },
+                        if media.repeat_mode > 0 {
+                            color(acc[0], acc[1], acc[2], alpha)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.55 * alpha)
+                        },
+                    );
+                }
 
                 // Side-sliding Volume Pill pinned on the right edge of the transport row (slides out to the right!)
                 if is_fs && cfg.popup_show_volume {

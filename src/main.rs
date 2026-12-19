@@ -1155,10 +1155,7 @@ unsafe extern "system" fn island_wnd_proc(
                     let Some(app) = borrow.as_mut() else { return };
 
                     if app.cfg.enable_vpn {
-                        app.vpn_connected = vpn::is_vpn_connected_cached(
-                            &app.cfg.vpn_conf_path,
-                            &app.cfg.vpn_tunnel_name,
-                        );
+                        app.vpn_connected = vpn::is_vpn_connected_cached();
                     }
                     if app.cfg.hide_in_fullscreen && app.player_mode != PlayerMode::Fullscreen {
                         let fs_state = SHQueryUserNotificationState()
@@ -2682,7 +2679,7 @@ fn main() {
         }
         let vis = AudioVisualizer::start();
         let vpn_connected = if cfg.enable_vpn {
-            vpn::is_vpn_connected(&cfg.vpn_conf_path, &cfg.vpn_tunnel_name)
+            vpn::refresh_vpn_status(&cfg.vpn_conf_path, &cfg.vpn_tunnel_name)
         } else {
             false
         };
