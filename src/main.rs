@@ -1155,7 +1155,7 @@ unsafe extern "system" fn island_wnd_proc(
                     let Some(app) = borrow.as_mut() else { return };
 
                     if app.cfg.enable_vpn {
-                        app.vpn_connected = vpn::is_vpn_connected(
+                        app.vpn_connected = vpn::is_vpn_connected_cached(
                             &app.cfg.vpn_conf_path,
                             &app.cfg.vpn_tunnel_name,
                         );

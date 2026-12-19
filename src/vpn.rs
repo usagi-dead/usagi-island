@@ -3,9 +3,26 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-static WIRESOCK_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static VPN_CACHED: AtomicBool = AtomicBool::new(false);
+static VPN_POLLING: AtomicBool = AtomicBool::new(false);
+
+/// Non-blocking VPN status check for the 60fps UI thread (0ms stall!).
+/// Refreshes the cached status asynchronously on a background thread.
+pub fn is_vpn_connected_cached(conf_path: &str, explicit_name: &str) -> bool {
+    if !VPN_POLLING.swap(true, Ordering::AcqRel) {
+        let c = conf_path.to_string();
+        let n = explicit_name.to_string();
+        std::thread::spawn(move || {
+            let res = is_vpn_connected(&c, &n);
+            VPN_CACHED.store(res, Ordering::Release);
+            VPN_POLLING.store(false, Ordering::Release);
+        });
+    }
+    VPN_CACHED.load(Ordering::Acquire)
+}
 use windows::core::PCWSTR;
 use windows::Win32::System::Services::{
     CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
