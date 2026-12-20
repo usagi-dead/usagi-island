@@ -12,6 +12,7 @@ pub const HK_ID_PREV: i32 = 3;
 pub const HK_ID_FULLSCREEN: i32 = 4;
 pub const HK_ID_VOL_UP: i32 = 5;
 pub const HK_ID_VOL_DOWN: i32 = 6;
+pub const HK_ID_VOL_MUTE: i32 = 7;
 
 pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let trimmed = spec.trim();
@@ -137,6 +138,7 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             HK_ID_FULLSCREEN,
             HK_ID_VOL_UP,
             HK_ID_VOL_DOWN,
+            HK_ID_VOL_MUTE,
         ] {
             let _ = UnregisterHotKey(hwnd, id);
         }
@@ -150,6 +152,7 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             (HK_ID_FULLSCREEN, &cfg.hk_fullscreen),
             (HK_ID_VOL_UP, &cfg.hk_vol_up),
             (HK_ID_VOL_DOWN, &cfg.hk_vol_down),
+            (HK_ID_VOL_MUTE, &cfg.hk_vol_mute),
         ];
         for (id, spec) in bindings {
             if let Some((mods, vk)) = parse_hotkey(spec) {
@@ -168,6 +171,7 @@ pub fn unregister_all(hwnd: HWND) {
             HK_ID_FULLSCREEN,
             HK_ID_VOL_UP,
             HK_ID_VOL_DOWN,
+            HK_ID_VOL_MUTE,
         ] {
             let _ = UnregisterHotKey(hwnd, id);
         }

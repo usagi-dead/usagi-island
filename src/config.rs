@@ -665,6 +665,7 @@ pub struct AppConfig {
     pub hk_fullscreen: String,
     pub hk_vol_up: String,
     pub hk_vol_down: String,
+    pub hk_vol_mute: String,
 
     /// VPN
     pub vpn_exe_path: String,
@@ -775,6 +776,7 @@ impl Default for AppConfig {
             hk_fullscreen: "Ctrl+Alt+F".to_string(),
             hk_vol_up: "Ctrl+Alt+Up".to_string(),
             hk_vol_down: "Ctrl+Alt+Down".to_string(),
+            hk_vol_mute: "Ctrl+Alt+M".to_string(),
 
             vpn_exe_path: r"C:\Program Files\WireGuard\wireguard.exe".to_string(),
             vpn_conf_path: String::new(),

@@ -1207,6 +1207,7 @@ pub struct IslandRenderer {
     pub marquee: MarqueeState,
     last_track_sig: String,
     vinyl_angle: f32,
+    play_morph: f32,
 
     pub zones: LayoutZones,
 }
@@ -1264,6 +1265,7 @@ impl IslandRenderer {
             marquee: MarqueeState::default(),
             last_track_sig: String::new(),
             vinyl_angle: 0.0,
+            play_morph: 0.0,
             zones: LayoutZones::default(),
         })
     }
@@ -1554,6 +1556,8 @@ impl IslandRenderer {
         if media.is_playing {
             self.vinyl_angle = (self.vinyl_angle + dt * 52.0) % 360.0;
         }
+        let pm_target = if media.is_playing { 1.0 } else { 0.0 };
+        self.play_morph = lerp(self.play_morph, pm_target, (dt * 14.0).clamp(0.08, 0.45));
 
         if !self.surface.begin(phys_w, phys_h, scale) {
             return;
@@ -2258,22 +2262,14 @@ impl IslandRenderer {
                         ),
                     );
                     let play_col = color(fg_i, fg_i, fg_i, 0.98 * alpha_rev);
-                    if media.is_playing {
-                        icons.draw_pause(
-                            rt,
-                            play_s,
-                            15.5 * self.btn_play_scale.value,
-                            play_col,
-                        );
-                    } else {
-                        icons.draw_play(
-                            factory,
-                            rt,
-                            play_s,
-                            15.5 * self.btn_play_scale.value,
-                            play_col,
-                        );
-                    }
+                    icons.draw_play_pause_morph(
+                        factory,
+                        rt,
+                        play_s,
+                        15.5 * self.btn_play_scale.value,
+                        self.play_morph,
+                        play_col,
+                    );
                     icons.draw_skip(
                         factory,
                         rt,

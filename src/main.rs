@@ -64,7 +64,7 @@ use anim::FrameClock;
 use config::{AnchorEdge, AnimationProfile, AppConfig, PopupPlacement, PositionMode, VisualStyle};
 use hotkeys::{
     apply_hotkeys, format_vk_combo, unregister_all, HK_ID_FULLSCREEN, HK_ID_NEXT,
-    HK_ID_PLAY_PAUSE, HK_ID_PREV, HK_ID_VOL_DOWN, HK_ID_VOL_UP,
+    HK_ID_PLAY_PAUSE, HK_ID_PREV, HK_ID_VOL_DOWN, HK_ID_VOL_MUTE, HK_ID_VOL_UP,
 };
 use media::{MediaCommand, MediaController};
 use menu_window::{ContextMenuRenderer, MenuAction, MENU_DIP_H, MENU_DIP_W};
@@ -612,6 +612,7 @@ fn execute_open_studio() {
     });
     if let Some((h_studio, x, y, pw, ph)) = target {
         unsafe {
+            let _ = ShowWindow(h_studio, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             let _ = SetWindowPos(
                 h_studio,
                 HWND_TOPMOST,
@@ -619,9 +620,9 @@ fn execute_open_studio() {
                 y,
                 pw,
                 ph,
-                SET_WINDOW_POS_FLAGS(0),
+                windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
             );
-            let _ = ShowWindow(h_studio, SW_SHOW);
+            let _ = windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(h_studio);
             let _ = SetForegroundWindow(h_studio);
         }
     }
@@ -779,6 +780,15 @@ fn execute_set_player_mode(mode: PlayerMode) {
             WinAction::None => {}
             WinAction::Hide(h) => {
                 let _ = ShowWindow(h, SW_HIDE);
+                APP.with(|c| {
+                    if let Ok(b) = c.try_borrow() {
+                        if let Some(a) = b.as_ref() {
+                            if !a.hidden_by_fs {
+                                let _ = ShowWindow(a.hwnd_island, SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                });
             }
             WinAction::Show(h, x, y, w, hgt) => {
                 let use_blur = APP.with(|c| {
@@ -807,9 +817,26 @@ fn execute_set_player_mode(mode: PlayerMode) {
                         }
                     });
                 }
+                let z_order = if mode == PlayerMode::Fullscreen {
+                    windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST
+                } else {
+                    HWND_TOPMOST
+                };
+                // Hide mini-player while Fullscreen Player is open so it never floats on top of Fullscreen
+                APP.with(|c| {
+                    if let Ok(b) = c.try_borrow() {
+                        if let Some(a) = b.as_ref() {
+                            if mode == PlayerMode::Fullscreen {
+                                let _ = ShowWindow(a.hwnd_island, SW_HIDE);
+                            } else if !a.hidden_by_fs {
+                                let _ = ShowWindow(a.hwnd_island, SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                });
                 let _ = SetWindowPos(
                     h,
-                    HWND_TOPMOST,
+                    z_order,
                     x,
                     y,
                     w,
@@ -1141,6 +1168,11 @@ fn render_tick() {
             if finished_closing {
                 app.player_mode = PlayerMode::Hidden;
                 hide_player_hwnd = Some(app.hwnd_player);
+                if !app.hidden_by_fs {
+                    unsafe {
+                        let _ = ShowWindow(app.hwnd_island, SW_SHOWNOACTIVATE);
+                    }
+                }
             }
         }
 
@@ -1314,6 +1346,25 @@ unsafe extern "system" fn island_wnd_proc(
                             PlayerMode::Fullscreen
                         });
                     }
+                    HK_ID_VOL_MUTE => {
+                        let snap = app.media.snapshot();
+                        let cur = snap.app_volume.unwrap_or(1.0);
+                        let nv = if cur > 0.005 {
+                            app.pre_mute_vol = cur;
+                            0.0
+                        } else if app.pre_mute_vol > 0.005 {
+                            app.pre_mute_vol
+                        } else {
+                            0.5
+                        };
+                        app.media.send(MediaCommand::SetVolume(nv));
+                        if !snap.source_display_name.is_empty() {
+                            app.cfg
+                                .saved_app_volumes
+                                .insert(snap.source_display_name, nv);
+                            let _ = app.cfg.save();
+                        }
+                    }
                     HK_ID_VOL_UP | HK_ID_VOL_DOWN => {
                         let snap = app.media.snapshot();
                         let cur = snap.app_volume.unwrap_or(1.0);
@@ -1459,8 +1510,8 @@ unsafe extern "system" fn island_wnd_proc(
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
                         if hwnd == app.hwnd_studio {
-                            let step = -(delta as f32 / 120.0) * 56.0;
-                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                            let step = -(delta as f32 / 120.0) * 68.0;
+                            app.studio_renderer.target_scroll_y = (app.studio_renderer.target_scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
                         } else if hwnd == app.hwnd_player
@@ -1724,8 +1775,8 @@ unsafe extern "system" fn player_wnd_proc(
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
                         if hwnd == app.hwnd_studio {
-                            let step = -(delta as f32 / 120.0) * 56.0;
-                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                            let step = -(delta as f32 / 120.0) * 68.0;
+                            app.studio_renderer.target_scroll_y = (app.studio_renderer.target_scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
                         } else if hwnd == app.hwnd_player
@@ -1913,16 +1964,19 @@ unsafe extern "system" fn studio_wnd_proc(
                                 // Backspace
                                 app.studio_renderer.search_query.pop();
                                 app.studio_renderer.scroll_y = 0.0;
+app.studio_renderer.target_scroll_y = 0.0;
                             } else if ch == 27 {
                                 // Escape
                                 app.studio_renderer.search_query.clear();
                                 app.studio_renderer.search_focused = false;
                                 app.studio_renderer.scroll_y = 0.0;
+app.studio_renderer.target_scroll_y = 0.0;
                             } else if ch >= 32 {
                                 if let Some(c) = char::from_u32(ch) {
                                     if app.studio_renderer.search_query.chars().count() < 32 {
                                         app.studio_renderer.search_query.push(c);
                                         app.studio_renderer.scroll_y = 0.0;
+app.studio_renderer.target_scroll_y = 0.0;
                                     }
                                 }
                             }
@@ -2058,8 +2112,8 @@ unsafe extern "system" fn studio_wnd_proc(
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
                         if hwnd == app.hwnd_studio {
-                            let step = -(delta as f32 / 120.0) * 56.0;
-                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                            let step = -(delta as f32 / 120.0) * 68.0;
+                            app.studio_renderer.target_scroll_y = (app.studio_renderer.target_scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
                         } else if hwnd == app.hwnd_player
@@ -2135,6 +2189,7 @@ unsafe extern "system" fn studio_wnd_proc(
                     StudioControl::Tab(idx) => {
                         app.studio_renderer.active_tab = idx;
                         app.studio_renderer.scroll_y = 0.0;
+app.studio_renderer.target_scroll_y = 0.0;
                         app.studio_recording_hk = None;
                     }
                     StudioControl::Preset(st) => {
@@ -2425,6 +2480,7 @@ unsafe extern "system" fn studio_wnd_proc(
                         app.studio_renderer.search_query.clear();
                         app.studio_renderer.search_focused = false;
                         app.studio_renderer.scroll_y = 0.0;
+app.studio_renderer.target_scroll_y = 0.0;
                     }
                     StudioControl::SetProgressBarStyle(s) => {
                         app.cfg.progress_bar_style = s;
@@ -2584,6 +2640,7 @@ unsafe extern "system" fn studio_wnd_proc(
                             HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = def.hk_fullscreen,
                             HotkeySlot::VolUp => app.cfg.hk_vol_up = def.hk_vol_up,
                             HotkeySlot::VolDown => app.cfg.hk_vol_down = def.hk_vol_down,
+                            HotkeySlot::VolMute => app.cfg.hk_vol_mute = def.hk_vol_mute,
                         }
                         apply_hotkeys(app.hwnd_island, &app.cfg);
                         let _ = app.cfg.save();
@@ -2717,6 +2774,7 @@ unsafe extern "system" fn studio_wnd_proc(
                             HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = combo,
                             HotkeySlot::VolUp => app.cfg.hk_vol_up = combo,
                             HotkeySlot::VolDown => app.cfg.hk_vol_down = combo,
+                            HotkeySlot::VolMute => app.cfg.hk_vol_mute = combo,
                         }
                         app.studio_recording_hk = None;
                         app.cfg.enable_hotkeys = true;
@@ -2799,8 +2857,8 @@ unsafe extern "system" fn menu_wnd_proc(
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(app) = b.as_mut() {
                         if hwnd == app.hwnd_studio {
-                            let step = -(delta as f32 / 120.0) * 56.0;
-                            app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
+                            let step = -(delta as f32 / 120.0) * 68.0;
+                            app.studio_renderer.target_scroll_y = (app.studio_renderer.target_scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
                         } else if hwnd == app.hwnd_player
@@ -2986,8 +3044,17 @@ fn main() {
             return;
         };
 
+        let Ok(studio_renderer) = SettingsStudioRenderer::new(cfg.gpu_acceleration) else {
+            return;
+        };
+        let studio_comp_style = if studio_renderer.surface.is_gpu() {
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP
+        } else {
+            WS_EX_LAYERED
+        };
+
         let Ok(hwnd_studio) = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_LAYERED,
+            WS_EX_TOPMOST | studio_comp_style,
             studio_cls,
             w!("Usagi Island Studio"),
             WS_POPUP,
@@ -3025,12 +3092,14 @@ fn main() {
         apply_hotkeys(hwnd_island, &cfg);
         add_tray_icon(hwnd_island);
 
-        let Ok(studio_renderer) = SettingsStudioRenderer::new() else {
-            return;
-        };
         let Ok(menu_renderer) = ContextMenuRenderer::new() else {
             return;
         };
+
+        // Pre-apply saved per-app volumes immediately on startup so playback never blasts at 100%!
+        for (app_name, &saved_v) in &cfg.saved_app_volumes {
+            let _ = volume::query_or_set_app_volume(app_name, Some(saved_v));
+        }
 
         let media = MediaController::start();
         let updater_state = updater::UpdaterState::new();
@@ -3100,7 +3169,7 @@ fn main() {
         });
 
         let _ = ShowWindow(hwnd_island, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd_island, TIMER_RENDER, 16, None);
+        SetTimer(hwnd_island, TIMER_RENDER, 8, None);
         SetTimer(hwnd_island, TIMER_TOPMOST, 220, None);
         SetTimer(hwnd_island, TIMER_SLOW, 1500, None);
 

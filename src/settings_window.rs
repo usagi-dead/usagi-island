@@ -30,6 +30,7 @@ pub enum HotkeySlot {
     Fullscreen,
     VolUp,
     VolDown,
+    VolMute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +141,7 @@ pub enum StudioControl {
 }
 
 pub struct SettingsStudioRenderer {
-    surface: LayeredSurface,
+    pub surface: LayeredSurface,
     brand_fmt: IDWriteTextFormat,
     sub_fmt: IDWriteTextFormat,
     nav_fmt: IDWriteTextFormat,
@@ -153,6 +154,7 @@ pub struct SettingsStudioRenderer {
     pub active_tab: usize,
     pub open_select: Option<usize>,
     pub scroll_y: f32,
+    pub target_scroll_y: f32,
     pub max_scroll: f32,
     pub controls: Vec<(D2D_RECT_F, StudioControl)>,
     pub search_query: String,
@@ -165,8 +167,12 @@ pub struct SettingsStudioRenderer {
 }
 
 impl SettingsStudioRenderer {
-    pub fn new() -> Result<Self> {
-        let surface = LayeredSurface::new()?;
+    pub fn new(use_gpu: bool) -> Result<Self> {
+        let surface = if use_gpu {
+            LayeredSurface::new_gpu()?
+        } else {
+            LayeredSurface::new()?
+        };
         let brand_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
             18.0,
@@ -253,6 +259,7 @@ impl SettingsStudioRenderer {
             active_tab: 0,
             open_select: None,
             scroll_y: 0.0,
+            target_scroll_y: 0.0,
             max_scroll: 0.0,
             controls: Vec::new(),
             search_query: String::new(),
@@ -322,7 +329,7 @@ impl SettingsStudioRenderer {
             let rt = &self.surface.rt;
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
-            // Outer WinUI 3 window (#1C1C1E)
+            // Outer RustyFiles neutral dark window (#191919, zero blue tint)
             let win_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -333,13 +340,13 @@ impl SettingsStudioRenderer {
                 radiusX: 10.0,
                 radiusY: 10.0,
             };
-            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.110, 0.110, 0.118, 1.0), None) {
+            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.1569, 0.1569, 0.1569, 1.0), None) {
                 rt.FillRoundedRectangle(&win_rr, &bg);
             }
 
             // WinUI 3 / RustyFiles NavigationView sidebar (#18181A)
             let side_w = 214.0f32;
-            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.094, 0.094, 0.102, 1.0), None) {
+            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.1255, 0.1255, 0.1255, 1.0), None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -423,7 +430,7 @@ impl SettingsStudioRenderer {
             let sh_hov = is_hov(search_rc);
             if let Ok(sbg) = rt.CreateSolidColorBrush(
                 &if self.search_focused {
-                    color(0.16, 0.16, 0.18, 1.0)
+                    color(0.15, 0.15, 0.15, 1.0)
                 } else if sh_hov {
                     color(1.0, 1.0, 1.0, 0.075)
                 } else {
@@ -884,15 +891,23 @@ impl SettingsStudioRenderer {
             };
             rt.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+            // Silky exponential inertial scroll interpolation
+            self.target_scroll_y = self.target_scroll_y.clamp(0.0, self.max_scroll.max(0.0));
+            let diff = self.target_scroll_y - self.scroll_y;
+            if diff.abs() < 0.15 {
+                self.scroll_y = self.target_scroll_y;
+            } else {
+                self.scroll_y += diff * 0.18;
+            }
             let scroll = self.scroll_y.clamp(0.0, self.max_scroll.max(0.0));
             let start_y = view_top + 4.0 - scroll + (1.0 - tab_ease) * 14.0;
             let mut y = start_y;
 
             let card_bg_b = rt
-                .CreateSolidColorBrush(&color(0.145, 0.145, 0.157, 0.99 * tab_ease), None)
+                .CreateSolidColorBrush(&color(0.2000, 0.2000, 0.2000, 0.99 * tab_ease), None)
                 .ok();
             let card_hov_b = rt
-                .CreateSolidColorBrush(&color(0.172, 0.172, 0.188, 0.99 * tab_ease), None)
+                .CreateSolidColorBrush(&color(0.2275, 0.2275, 0.2275, 0.99 * tab_ease), None)
                 .ok();
             let card_br_b = rt
                 .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07 * tab_ease), None)
@@ -1385,7 +1400,7 @@ impl SettingsStudioRenderer {
                         &if chov {
                             color(0.22, 0.22, 0.24, 0.99)
                         } else {
-                            color(0.18, 0.18, 0.20, 0.99)
+                            color(0.2275, 0.2275, 0.2275, 0.99)
                         },
                         None,
                     ) {
@@ -2345,7 +2360,7 @@ impl SettingsStudioRenderer {
                             &if bhov {
                                 color(0.24, 0.24, 0.26, 0.99)
                             } else {
-                                color(0.18, 0.18, 0.20, 0.99)
+                                color(0.2275, 0.2275, 0.2275, 0.99)
                             },
                             None,
                         ) {
@@ -2541,7 +2556,7 @@ impl SettingsStudioRenderer {
                                 &if chov {
                                     color(0.90, 0.28, 0.32, 0.25)
                                 } else {
-                                    color(0.18, 0.18, 0.20, 0.99)
+                                    color(0.2275, 0.2275, 0.2275, 0.99)
                                 },
                                 None,
                             ) {
@@ -2605,6 +2620,7 @@ impl SettingsStudioRenderer {
                         ("Полноэкранный плеер", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
                         ("Громкость плеера +", &cfg.hk_vol_up, HotkeySlot::VolUp),
                         ("Громкость плеера −", &cfg.hk_vol_down, HotkeySlot::VolDown),
+                        ("Выкл / Вкл звук (Mute)", &cfg.hk_vol_mute, HotkeySlot::VolMute),
                     ];
                     let hk_desc = "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).";
                     let hk_desc_h = measure_desc_h(hk_desc, (pw - 32.0).max(120.0));
@@ -2748,7 +2764,7 @@ impl SettingsStudioRenderer {
                             } else if khov {
                                 color(0.24, 0.24, 0.26, 0.99)
                             } else {
-                                color(0.18, 0.18, 0.20, 0.99)
+                                color(0.2275, 0.2275, 0.2275, 0.99)
                             },
                             None,
                         ) {
@@ -2948,7 +2964,7 @@ impl SettingsStudioRenderer {
                                         &if is_hov(brc) {
                                             color(0.24, 0.24, 0.27, 0.99)
                                         } else {
-                                            color(0.18, 0.18, 0.20, 0.99)
+                                            color(0.2275, 0.2275, 0.2275, 0.99)
                                         },
                                         None,
                                     ) {
@@ -3088,7 +3104,7 @@ impl SettingsStudioRenderer {
                         &if bhov {
                             color(0.90, 0.28, 0.32, 0.28)
                         } else {
-                            color(0.18, 0.18, 0.20, 1.0)
+                            color(0.2275, 0.2275, 0.2275, 1.0)
                         },
                         None,
                     ) {
@@ -3117,7 +3133,12 @@ impl SettingsStudioRenderer {
 
             // Compute max scroll for this tab
             let content_h = (y - start_y) + 16.0;
-            self.max_scroll = (content_h - view_h).max(0.0);
+            let raw_max = (content_h - view_h).max(0.0);
+            // Eliminate 1-4px micro-scroll jitter on pages that fit on screen (like Hotkeys!)
+            self.max_scroll = if raw_max <= 6.0 { 0.0 } else { raw_max };
+            if self.target_scroll_y > self.max_scroll {
+                self.target_scroll_y = self.max_scroll;
+            }
             if self.scroll_y > self.max_scroll {
                 self.scroll_y = self.max_scroll;
             }
@@ -3163,7 +3184,7 @@ impl SettingsStudioRenderer {
                     bottom: menu_top + menu_h,
                 };
                 if let Ok(mbg) = rt.CreateSolidColorBrush(
-                    &color(0.165, 0.165, 0.180, 0.99 * dd_ease),
+                    &color(0.215, 0.215, 0.215, 0.99 * dd_ease),
                     None,
                 ) {
                     rt.FillRoundedRectangle(

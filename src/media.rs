@@ -497,6 +497,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
     let mut last_vol_poll = Instant::now() - Duration::from_secs(5);
     let mut last_vol_app = String::new();
     let mut preferred_app: Option<String> = None;
+    let mut last_playing_music: Option<(String, Instant)> = None;
     let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
 
     loop {
@@ -564,6 +565,23 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 }
                 Err(_) => (false, None, None),
             };
+
+            // Prevent brief blip to paused browser/YouTube when Yandex Music / SoundCloud
+            // drops its SMTC session for 300-900ms during a track switch!
+            let is_dedicated_music = kind != DesktopPlayerKind::Other
+                || app_id.to_lowercase().contains("spotify");
+            if is_playing && is_dedicated_music {
+                last_playing_music = Some((app_id.clone(), Instant::now()));
+            } else if !is_playing {
+                if let Some((ref prev_app, prev_t)) = last_playing_music {
+                    if prev_app != &app_id && prev_t.elapsed() < Duration::from_millis(2000) {
+                        if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(220)) {
+                            dispatch_cmd(mgr, &state, &mut preferred_app, cmd);
+                        }
+                        continue;
+                    }
+                }
+            }
 
             let (mut pos_secs, mut dur_secs) = match session.GetTimelineProperties() {
                 Ok(tl) => {
@@ -647,12 +665,21 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 cover_ver = cover_ver.wrapping_add(1);
 
                 // Fetch SoundCloud 500x500 / Yandex Music HD cover in background
+                let mut hd_from_cache = false;
+                let mut cached_sc_dur: Option<f64> = None;
                 if !title.trim().is_empty() {
                     static HD_CACHE: std::sync::OnceLock<
                         Arc<Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>,
                     > = std::sync::OnceLock::new();
+                    static SC_DUR_CACHE: std::sync::OnceLock<
+                        Arc<Mutex<std::collections::HashMap<String, f64>>>,
+                    > = std::sync::OnceLock::new();
                     let hd_cache = HD_CACHE
                         .get_or_init(|| Arc::new(Mutex::new(std::collections::HashMap::new())));
+                    let dur_cache = SC_DUR_CACHE
+                        .get_or_init(|| Arc::new(Mutex::new(std::collections::HashMap::new())));
+
+                    cached_sc_dur = dur_cache.lock().ok().and_then(|m| m.get(&track_key).copied());
 
                     // Instant RAM cache hit: apply HD cover immediately before state.lock()!
                     let cached_hd = hd_cache
@@ -662,8 +689,10 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
 
                     if let Some(hd_bytes) = cached_hd {
                         fresh_bytes = Some(hd_bytes);
+                        hd_from_cache = true;
                     } else {
                         let st_ref = Arc::clone(&state);
+                        let dur_cache_ref = Arc::clone(dur_cache);
                         let t_clone = title.clone();
                         let a_clone = artist.clone();
                         crate::hd_cover::spawn_hd_cover_fetch(
@@ -674,6 +703,11 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                             fresh_bytes.is_some(),
                             Arc::clone(hd_cache),
                             move |_k, hd_bytes, sc_dur| {
+                                if let Some(d) = sc_dur {
+                                    if let Ok(mut dm) = dur_cache_ref.lock() {
+                                        dm.insert(_k.clone(), d);
+                                    }
+                                }
                                 let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
                                     .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
                                 if let Ok(mut g) = st_ref.lock() {
@@ -686,6 +720,10 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                                         if g.duration_secs < 0.5 {
                                             if let Some(d) = sc_dur {
                                                 g.duration_secs = d;
+                                                if g.sample_instant.is_none() {
+                                                    g.position_secs = 0.0;
+                                                    g.sample_instant = Some(Instant::now());
+                                                }
                                             }
                                         }
                                     }
@@ -700,6 +738,16 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                     .unwrap_or(last_palette);
                 last_palette = (acc, sec);
                 new_cover = Some((fresh_bytes, acc, sec));
+                if let Some(d) = cached_sc_dur {
+                    if dur_secs < 0.5 {
+                        dur_secs = d;
+                    }
+                }
+                if hd_from_cache {
+                    if let Ok(mut g) = state.lock() {
+                        g.hd_cover_key = track_key.clone();
+                    }
+                }
             } else if should_recheck_thumb {
                 last_cover_recheck = Instant::now();
                 // Do not overwrite an already-loaded HD cover FOR THIS EXACT TRACK with a blurry SMTC thumbnail

@@ -90,7 +90,39 @@ fn curl_get(url: &str, timeout_secs: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Checks GitHub Releases API (`https://api.github.com/repos/<repo>/releases/latest`) in a background thread.
+fn fetch_latest_tag_via_redirect(repo: &str) -> Option<String> {
+    let url = format!("https://github.com/{}/releases/latest", repo);
+    let out = Command::new("curl.exe")
+        .args([
+            "-sL",
+            "-I",
+            "--max-time",
+            "8",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "-A",
+            "UsagiIsland-Updater/1.0",
+            &url,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let eff = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = eff.rsplit("/tag/").next()?.trim();
+    if tag.is_empty() || tag.contains('/') || tag.contains("releases") {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Checks GitHub Releases API (`https://api.github.com/repos/<repo>/releases/latest`) in a background thread,
+/// with automatic rate-limit-free fallback to `https://github.com/<repo>/releases/latest` redirect!
 pub fn spawn_check_update(repo: String, state: UpdaterState) {
     let repo = repo.trim().trim_matches('/').to_string();
     if repo.is_empty() || !repo.contains('/') {
@@ -101,46 +133,56 @@ pub fn spawn_check_update(repo: String, state: UpdaterState) {
 
     std::thread::spawn(move || {
         let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
-        let Some(bytes) = curl_get(&url, "8") else {
+        let api_tag_and_dl: Option<(String, Option<String>)> = curl_get(&url, "8")
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|json| {
+                let tag = json.get("tag_name").and_then(|v| v.as_str())?.to_string();
+                let dl = json
+                    .get("assets")
+                    .and_then(|a| a.as_array())
+                    .and_then(|arr| {
+                        arr.iter().find_map(|item| {
+                            let name = item.get("name")?.as_str()?.to_lowercase();
+                            if name.ends_with(".exe") {
+                                item.get("browser_download_url")?
+                                    .as_str()
+                                    .map(|s| s.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                Some((tag, dl))
+            });
+
+        let (tag, dl_opt) = if let Some(pair) = api_tag_and_dl {
+            pair
+        } else if let Some(fallback_tag) = fetch_latest_tag_via_redirect(&repo) {
+            let dl = format!(
+                "https://github.com/{}/releases/download/{}/usagi-island.exe",
+                repo, fallback_tag
+            );
+            (fallback_tag, Some(dl))
+        } else {
             state.set(UpdateStatus::Error("Нет ответа от GitHub".into()));
             return;
         };
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            state.set(UpdateStatus::Error("Ошибка разбора JSON".into()));
-            return;
-        };
-        let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) else {
-            state.set(UpdateStatus::Error("Релизы не найдены".into()));
-            return;
-        };
-        if !is_newer(tag, CURRENT_VERSION) {
+
+        if !is_newer(&tag, CURRENT_VERSION) {
             state.set(UpdateStatus::UpToDate);
             return;
         }
 
-        // Pick the first `.exe` asset from the GitHub Release
-        let download_url = json
-            .get("assets")
-            .and_then(|a| a.as_array())
-            .and_then(|arr| {
-                arr.iter().find_map(|asset| {
-                    let name = asset.get("name")?.as_str()?.to_lowercase();
-                    if name.ends_with(".exe") {
-                        asset.get("browser_download_url")?.as_str().map(String::from)
-                    } else {
-                        None
-                    }
-                })
-            });
-
-        if let Some(dl) = download_url {
-            state.set(UpdateStatus::Available {
-                version: tag.trim_start_matches(['v', 'V']).to_string(),
-                download_url: dl,
-            });
-        } else {
-            state.set(UpdateStatus::Error("В релизе нет .exe файла".into()));
-        }
+        let download_url = dl_opt.unwrap_or_else(|| {
+            format!(
+                "https://github.com/{}/releases/download/{}/usagi-island.exe",
+                repo, tag
+            )
+        });
+        state.set(UpdateStatus::Available {
+            version: tag.trim_start_matches(['v', 'V']).to_string(),
+            download_url,
+        });
     });
 }
 

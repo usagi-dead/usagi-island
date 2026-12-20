@@ -113,6 +113,61 @@ impl VectorIcons {
         }
     }
 
+    /// Smoothly morphs between Play (morph_t = 0.0) and Pause (morph_t = 1.0)
+    /// using a single continuous rounded-join geometry so corners stay identically
+    /// soft and seamless from start to finish (zero snap at t = 0 or t = 1!).
+    pub unsafe fn draw_play_pause_morph(
+        &self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1RenderTarget,
+        bounds: D2D_RECT_F,
+        size: f32,
+        morph_t: f32,
+        col: D2D1_COLOR_F,
+    ) {
+        let Ok(brush) = rt.CreateSolidColorBrush(&col, None) else {
+            return;
+        };
+        let t = morph_t.clamp(0.0, 1.0);
+        // Smoothstep easing for silky organic morph
+        let e = t * t * (3.0 - 2.0 * t);
+        let mix = |a: f32, b: f32| a + (b - a) * e;
+
+        // Inset coordinates so a constant 2.4px round-join stroke produces soft
+        // Apple-style rounded corners on BOTH Play (t=0) and Pause (t=1) with zero pop!
+        // Left half: left trapezoid of Play -> left Pause bar
+        let l_pts = [
+            Self::map(bounds, size, mix(7.6, 7.0), mix(5.0, 5.4)),
+            Self::map(bounds, size, mix(13.6, 9.0), mix(8.5, 5.4)),
+            Self::map(bounds, size, mix(13.6, 9.0), mix(15.5, 18.6)),
+            Self::map(bounds, size, mix(7.6, 7.0), mix(19.0, 18.6)),
+        ];
+        // Right half: right tip of Play -> right Pause bar
+        let r_pts = [
+            Self::map(bounds, size, mix(13.4, 15.0), mix(8.4, 5.4)),
+            Self::map(bounds, size, mix(19.2, 17.0), mix(12.0, 5.4)),
+            Self::map(bounds, size, mix(19.2, 17.0), mix(12.0, 18.6)),
+            Self::map(bounds, size, mix(13.4, 15.0), mix(15.6, 18.6)),
+        ];
+
+        let stroke_w = (size / 24.0) * 2.4;
+        for quad in [l_pts, r_pts] {
+            if let Ok(path) = factory.CreatePathGeometry() {
+                if let Ok(sink) = path.Open() {
+                    sink.BeginFigure(quad[0], D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(quad[1]);
+                    sink.AddLine(quad[2]);
+                    sink.AddLine(quad[3]);
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok() {
+                        rt.FillGeometry(&path, &brush, None);
+                        rt.DrawGeometry(&path, &brush, stroke_w, &self.round_stroke);
+                    }
+                }
+            }
+        }
+    }
+
     /// Crisp bold Previous (`|◀`) or Next (`▶|`) icon matching Windhawk Screenshot 2
     pub unsafe fn draw_skip(
         &self,

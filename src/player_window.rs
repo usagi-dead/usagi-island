@@ -544,6 +544,7 @@ pub struct ExpandedPlayerRenderer {
     smooth_bass: f32,
     smooth_vol: f32,
     vinyl_angle: f32,
+    play_morph: f32,
     wave_phase: f32,
     fs_vol_expand: f32,
     fs_top_bar_reveal: f32,
@@ -564,6 +565,7 @@ pub struct ExpandedPlayerRenderer {
     pub hov_fs: f32,
     pub hov_set: f32,
     pub marquee: MarqueeState,
+    last_track_sig: String,
 
     pub zones: PlayerZones,
 }
@@ -667,6 +669,7 @@ impl ExpandedPlayerRenderer {
             smooth_bass: 0.0,
             smooth_vol: 1.0,
             vinyl_angle: 0.0,
+            play_morph: 0.0,
             wave_phase: 0.0,
             fs_vol_expand: 0.0,
             fs_top_bar_reveal: 0.0,
@@ -685,6 +688,7 @@ impl ExpandedPlayerRenderer {
             hov_fs: 0.0,
             hov_set: 0.0,
             marquee: MarqueeState::default(),
+            last_track_sig: String::new(),
             zones: PlayerZones::default(),
         })
     }
@@ -881,7 +885,14 @@ impl ExpandedPlayerRenderer {
             return true;
         }
 
-        // Apple Music cover lift: 1.0 when playing, 0.92 when paused!
+        // Apple Music cover lift: 1.0 when playing, 0.92 when paused + smooth zoom bounce on track change!
+        let track_sig = format!("{}|{}", media.title, media.artist);
+        if track_sig != self.last_track_sig {
+            if !self.last_track_sig.is_empty() && media.has_session {
+                self.cover_scale.impulse(-1.6);
+            }
+            self.last_track_sig = track_sig;
+        }
         self.cover_scale.target = if media.is_playing || !media.has_session {
             1.0
         } else {
@@ -945,6 +956,8 @@ impl ExpandedPlayerRenderer {
         if media.is_playing {
             self.vinyl_angle = (self.vinyl_angle + dt * 45.0) % 360.0;
         }
+        let pm_target = if media.is_playing { 1.0 } else { 0.0 };
+        self.play_morph = lerp(self.play_morph, pm_target, (dt * 14.0).clamp(0.08, 0.45));
 
         if !self.surface.begin(phys_w, phys_h, scale) {
             return false;
@@ -1899,22 +1912,14 @@ impl ExpandedPlayerRenderer {
                         None,
                     );
                 }
-                if media.is_playing {
-                    icons.draw_pause(
-                        rt,
-                        play_sr,
-                        21.0 * self.play_btn_scale.value,
-                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
-                    );
-                } else {
-                    icons.draw_play(
-                        factory,
-                        rt,
-                        play_sr,
-                        21.0 * self.play_btn_scale.value,
-                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
-                    );
-                }
+                icons.draw_play_pause_morph(
+                    factory,
+                    rt,
+                    play_sr,
+                    21.0 * self.play_btn_scale.value,
+                    self.play_morph,
+                    color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
+                );
 
                 // Smoothly animated rounded-square hover plates for Shuffle / Prev / Next / Repeat!
                 for (r, ht) in [
@@ -3207,11 +3212,14 @@ impl ExpandedPlayerRenderer {
                     );
                 }
                 let p_icon_sz = (if is_fs { 25.0 } else { 20.0 }) * self.play_btn_scale.value;
-                if media.is_playing {
-                    icons.draw_pause(rt, play_sr, p_icon_sz, color(1.0, 1.0, 1.0, alpha));
-                } else {
-                    icons.draw_play(factory, rt, play_sr, p_icon_sz, color(1.0, 1.0, 1.0, alpha));
-                }
+                icons.draw_play_pause_morph(
+                    factory,
+                    rt,
+                    play_sr,
+                    p_icon_sz,
+                    self.play_morph,
+                    color(1.0, 1.0, 1.0, alpha),
+                );
 
                 let prev_sr = scale_rect_about_center(prev_r, self.prev_btn_scale.value);
                 let next_sr = scale_rect_about_center(next_r, self.next_btn_scale.value);
