@@ -46,6 +46,7 @@ impl AnchorEdge {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualStyle {
+    UsagiSignature,
     WindhawkClassic,
     #[serde(alias = "hover_minimal", alias = "transparent_borderless")]
     MacOsDynamic,
@@ -59,7 +60,8 @@ pub enum VisualStyle {
 }
 
 impl VisualStyle {
-    pub const ALL: [VisualStyle; 6] = [
+    pub const ALL: [VisualStyle; 7] = [
+        VisualStyle::UsagiSignature,
         VisualStyle::WindhawkClassic,
         VisualStyle::MacOsDynamic,
         VisualStyle::RustyDock,
@@ -70,6 +72,7 @@ impl VisualStyle {
 
     pub fn label(self) -> &'static str {
         match self {
+            VisualStyle::UsagiSignature => "Usagi Signature",
             VisualStyle::WindhawkClassic => "Windhawk Classic",
             VisualStyle::MacOsDynamic => "macOS Dynamic",
             VisualStyle::RustyDock => "RustyFiles Dock",
@@ -502,6 +505,30 @@ impl FsCoverStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupVolumeStyle {
+    BarBottom,
+    HoverButton,
+    Off,
+}
+
+impl PopupVolumeStyle {
+    pub const ALL: [PopupVolumeStyle; 3] = [
+        PopupVolumeStyle::BarBottom,
+        PopupVolumeStyle::HoverButton,
+        PopupVolumeStyle::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PopupVolumeStyle::BarBottom => "Полоса снизу",
+            PopupVolumeStyle::HoverButton => "Кнопка (слайдер вверх)",
+            PopupVolumeStyle::Off => "Выкл",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -550,6 +577,7 @@ pub struct AppConfig {
     pub popup_placement: PopupPlacement,
     pub popup_anim_dir: PopupAnimDir,
     pub popup_show_volume: bool,
+    pub popup_volume_style: PopupVolumeStyle,
     pub cover_click_play_pause: bool,
     pub wheel_switch_track: bool,
     pub hide_when_no_media: bool,
@@ -576,6 +604,9 @@ pub struct AppConfig {
     pub fs_vis_height: f32,
     pub vis_opacity: f32,
     pub vis_sensitivity: f32,
+    pub mini_vis_gain: f32,
+    pub popup_vis_gain: f32,
+    pub fs_vis_gain: f32,
     pub vis_smoothing: f32,
     pub vis_low_freq: f32,
     pub vis_high_freq: f32,
@@ -596,6 +627,8 @@ pub struct AppConfig {
     pub hk_next: String,
     pub hk_prev: String,
     pub hk_fullscreen: String,
+    pub hk_vol_up: String,
+    pub hk_vol_down: String,
 
     /// VPN
     pub vpn_exe_path: String,
@@ -611,19 +644,19 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self {
+        let mut cfg = Self {
             monitor_index: 1,
             position_mode: PositionMode::Anchor,
             anchor: AnchorEdge::BottomLeft,
-            offset_x: 58,
-            offset_y: 5,
+            offset_x: 2,
+            offset_y: 2,
             free_x: 64,
             free_y: 1020,
             lock_free_position: false,
             force_topmost: true,
             hide_in_fullscreen: true,
 
-            style: VisualStyle::RustyDock,
+            style: VisualStyle::UsagiSignature,
             popup_layout: PopupLayout::WindhawkCard,
             capsule_layout: CapsuleLayout::Split,
             vpn_badge_style: VpnBadgeStyle::FullBadge,
@@ -655,6 +688,7 @@ impl Default for AppConfig {
             popup_placement: PopupPlacement::NearIsland,
             popup_anim_dir: PopupAnimDir::Auto,
             popup_show_volume: true,
+            popup_volume_style: PopupVolumeStyle::BarBottom,
             cover_click_play_pause: false,
             wheel_switch_track: true,
             hide_when_no_media: false,
@@ -679,6 +713,9 @@ impl Default for AppConfig {
             fs_vis_height: 64.0,
             vis_opacity: 0.85,
             vis_sensitivity: 1.15,
+            mini_vis_gain: 1.0,
+            popup_vis_gain: 1.0,
+            fs_vis_gain: 1.0,
             vis_smoothing: 0.75,
             vis_low_freq: 0.02,
             vis_high_freq: 0.65,
@@ -697,6 +734,8 @@ impl Default for AppConfig {
             hk_next: "Ctrl+Alt+Right".to_string(),
             hk_prev: "Ctrl+Alt+Left".to_string(),
             hk_fullscreen: "Ctrl+Alt+F".to_string(),
+            hk_vol_up: "Ctrl+Alt+Up".to_string(),
+            hk_vol_down: "Ctrl+Alt+Down".to_string(),
 
             vpn_exe_path: r"C:\Program Files\WireGuard\wireguard.exe".to_string(),
             vpn_conf_path: String::new(),
@@ -706,7 +745,9 @@ impl Default for AppConfig {
             wiresock_exe_path: r"C:\Program Files\WireSock VPN Client\bin\wiresock-client.exe"
                 .to_string(),
             saved_app_volumes: HashMap::new(),
-        }
+        };
+        cfg.apply_preset(VisualStyle::UsagiSignature);
+        cfg
     }
 }
 
@@ -731,7 +772,7 @@ impl AppConfig {
         } else {
             0
         };
-        (media_w + gap + vpn_w).max(48) + 12
+        (media_w + gap + vpn_w).max(48) + 24
     }
 
     pub fn total_window_dip_height(&self) -> i32 {
@@ -741,6 +782,54 @@ impl AppConfig {
     pub fn apply_preset(&mut self, style: VisualStyle) {
         self.style = style;
         match style {
+            VisualStyle::UsagiSignature => {
+                self.popup_layout = PopupLayout::AppleCentered;
+                self.capsule_layout = CapsuleLayout::Split;
+                self.vpn_badge_style = VpnBadgeStyle::FullBadge;
+                self.capsule_gap = 8;
+                self.width = 239;
+                self.height = 42;
+                self.corner_radius = 12.0;
+                self.opacity = 1.0;
+                self.show_border = false;
+                self.border_opacity = 0.10;
+                self.cover_glow_strength = 0.28;
+                self.show_progress_bar = true;
+                self.progress_bar_style = ProgressBarStyle::BackgroundFill;
+                self.mini_vinyl = true;
+                self.popup_vinyl = false;
+                self.progress_glow = true;
+                self.popup_progress_glow = true;
+                self.fs_progress_glow = true;
+                self.dynamic_cover_tint = true;
+                self.marquee_titles = true;
+                self.light_theme = false;
+                self.popup_blur = true;
+                self.popup_border = true;
+                self.popup_fluent_card = true;
+                self.popup_anim_dir = PopupAnimDir::FromBottom;
+                self.cover_click_play_pause = true;
+                self.hide_when_no_media = true;
+                self.hover_controls = true;
+                self.hover_expand = true;
+                self.anim_profile = AnimationProfile::MacOsSpring;
+                self.anim_speed = 1.0;
+                self.anim_bounce = 1.05;
+                self.taskbar_vis_placement = TaskbarVisPlacement::AroundCover;
+                self.popup_vis_placement = PopupVisPlacement::InsideFluentCard;
+                self.popup_vis_mode = VisualizerMode::Wave;
+                self.popup_vis_height = 120.0;
+                self.vis_sensitivity = 1.51;
+                self.vis_smoothing = 0.94;
+                self.vis_low_freq = 0.02;
+                self.vis_high_freq = 0.89;
+                self.fs_layout = FullscreenLayout::SplitWide;
+                self.fs_cover_style = FsCoverStyle::VinylSleeve;
+                self.fs_cover_size = 460;
+                self.fs_vis_mode = VisualizerMode::Mirrored;
+                self.fs_vis_height = 64.0;
+                self.fs_bass_pulse = 1.5;
+            }
             VisualStyle::WindhawkClassic => {
                 self.popup_layout = PopupLayout::WindhawkCard;
                 self.capsule_layout = CapsuleLayout::Split;

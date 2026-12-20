@@ -86,6 +86,9 @@ pub struct PlayerZones {
     pub volume_bar: D2D_RECT_F,
     pub volume_track_l: f32,
     pub volume_track_r: f32,
+    pub volume_vertical: bool,
+    pub volume_track_t: f32,
+    pub volume_track_b: f32,
     pub toggle_fs: D2D_RECT_F,
     pub settings: D2D_RECT_F,
     pub close: D2D_RECT_F,
@@ -129,7 +132,11 @@ impl PlayerZones {
         ((x - self.seek_bar.left) / w).clamp(0.0, 1.0) as f64
     }
 
-    pub fn volume_ratio_at(&self, x: f32) -> f32 {
+    pub fn volume_ratio_at(&self, x: f32, y: f32) -> f32 {
+        if self.volume_vertical {
+            let h = (self.volume_track_b - self.volume_track_t).max(1.0);
+            return (1.0 - (y - self.volume_track_t) / h).clamp(0.0, 1.0);
+        }
         let (l, r) = if self.volume_track_r > self.volume_track_l + 4.0 {
             (self.volume_track_l, self.volume_track_r)
         } else {
@@ -1111,7 +1118,7 @@ impl ExpandedPlayerRenderer {
                             },
                             acc,
                             cfg.vis_opacity * 0.38 * alpha,
-                            cfg.vis_sensitivity,
+                            cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         );
                     });
                 }
@@ -1125,7 +1132,7 @@ impl ExpandedPlayerRenderer {
                         art_rad,
                         acc,
                         cfg.vis_opacity * alpha,
-                        cfg.vis_sensitivity,
+                        cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         18.0,
                     );
                 }
@@ -1194,7 +1201,7 @@ impl ExpandedPlayerRenderer {
                             vis_rc,
                             [1.0, 1.0, 1.0],
                             cfg.vis_opacity * 0.85 * alpha,
-                            cfg.vis_sensitivity,
+                            cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         );
                     });
                 }
@@ -1262,7 +1269,7 @@ impl ExpandedPlayerRenderer {
                                 },
                                 acc,
                                 cfg.vis_opacity * 0.42 * alpha,
-                                cfg.vis_sensitivity,
+                                cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                             );
                         });
                     }
@@ -1846,8 +1853,156 @@ impl ExpandedPlayerRenderer {
                     }
                 }
 
-                // 5) Per-App Volume Slider with speaker icon & luminous accent thumb (mockup 1)
-                if cfg.popup_show_volume {
+                // 5) Per-App Volume Control: Bottom Bar OR Compact Right Hover Button (slides UP!)
+                if cfg.popup_volume_style == crate::config::PopupVolumeStyle::HoverButton {
+                    if let Some(target_vol) = media.app_volume {
+                        self.smooth_vol =
+                            lerp(self.smooth_vol, target_vol.clamp(0.0, 1.0), (dt * 16.0).min(1.0));
+                        let vol = self.smooth_vol;
+                        let v_cx = (next_r.right + 30.0).min(inner_r - 14.0);
+                        let icon_rc = D2D_RECT_F {
+                            left: v_cx - 14.0,
+                            top: ctrl_cy - 14.0,
+                            right: v_cx + 14.0,
+                            bottom: ctrl_cy + 14.0,
+                        };
+                        let vol_open_target = if hover == PlayerHit::VolumeBar { 1.0 } else { 0.0 };
+                        self.fs_vol_expand =
+                            lerp(self.fs_vol_expand, vol_open_target, (dt * 14.0).clamp(0.06, 0.45));
+                        let exp = self.fs_vol_expand;
+
+                        // Speaker icon (pure icon, no background pill, matching Fullscreen style)
+                        icons.draw_speaker(
+                            factory,
+                            rt,
+                            icon_rc,
+                            15.5,
+                            color(
+                                fg_rgb[0],
+                                fg_rgb[1],
+                                fg_rgb[2],
+                                (0.76 + 0.24 * exp) * alpha,
+                            ),
+                        );
+
+                        if exp > 0.02 {
+                            let pill_w = 30.0f32;
+                            let pill_h = 104.0 * exp;
+                            let pill_b = icon_rc.top - 4.0;
+                            let pill_t = pill_b - pill_h;
+                            let pill_rc = D2D_RECT_F {
+                                left: v_cx - pill_w * 0.5,
+                                top: pill_t,
+                                right: v_cx + pill_w * 0.5,
+                                bottom: pill_b,
+                            };
+                            let pill_bg = if is_light {
+                                color(0.96, 0.96, 0.98, 0.96 * exp * alpha)
+                            } else {
+                                color(0.14, 0.14, 0.16, 0.96 * exp * alpha)
+                            };
+                            if let Ok(pb) = rt.CreateSolidColorBrush(&pill_bg, None) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: pill_rc,
+                                        radiusX: pill_w * 0.5,
+                                        radiusY: pill_w * 0.5,
+                                    },
+                                    &pb,
+                                );
+                            }
+                            if let Ok(pbr) = rt.CreateSolidColorBrush(
+                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * exp * alpha),
+                                None,
+                            ) {
+                                rt.DrawRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: pill_rc,
+                                        radiusX: pill_w * 0.5,
+                                        radiusY: pill_w * 0.5,
+                                    },
+                                    &pbr,
+                                    1.0,
+                                    None,
+                                );
+                            }
+                            let tr_t = pill_t + 12.0;
+                            let tr_b = (pill_b - 12.0).max(tr_t + 4.0);
+                            let tr_w = 3.6f32;
+                            if let Ok(tb) = rt.CreateSolidColorBrush(
+                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.16 * exp * alpha),
+                                None,
+                            ) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F {
+                                            left: v_cx - tr_w * 0.5,
+                                            top: tr_t,
+                                            right: v_cx + tr_w * 0.5,
+                                            bottom: tr_b,
+                                        },
+                                        radiusX: tr_w * 0.5,
+                                        radiusY: tr_w * 0.5,
+                                    },
+                                    &tb,
+                                );
+                            }
+                            let ky = tr_b - (tr_b - tr_t) * vol;
+                            if tr_b > ky + 1.0 {
+                                if let Ok(fb) = rt.CreateSolidColorBrush(
+                                    &color(acc[0], acc[1], acc[2], 0.95 * exp * alpha),
+                                    None,
+                                ) {
+                                    rt.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: v_cx - tr_w * 0.5,
+                                                top: ky,
+                                                right: v_cx + tr_w * 0.5,
+                                                bottom: tr_b,
+                                            },
+                                            radiusX: tr_w * 0.5,
+                                            radiusY: tr_w * 0.5,
+                                        },
+                                        &fb,
+                                    );
+                                }
+                            }
+                            if let Ok(kn) = rt.CreateSolidColorBrush(
+                                &color(
+                                    (acc[0] + 0.16).min(1.0),
+                                    (acc[1] + 0.16).min(1.0),
+                                    (acc[2] + 0.16).min(1.0),
+                                    exp * alpha,
+                                ),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: v_cx, y: ky },
+                                        radiusX: 4.8,
+                                        radiusY: 4.8,
+                                    },
+                                    &kn,
+                                );
+                            }
+                            zones.volume_vertical = true;
+                            zones.volume_track_t = tr_t;
+                            zones.volume_track_b = tr_b;
+                            zones.volume_bar = D2D_RECT_F {
+                                left: pill_rc.left - 4.0,
+                                top: pill_rc.top - 4.0,
+                                right: pill_rc.right + 4.0,
+                                bottom: icon_rc.bottom + 4.0,
+                            };
+                        } else {
+                            zones.volume_vertical = true;
+                            zones.volume_track_t = icon_rc.top - 96.0;
+                            zones.volume_track_b = icon_rc.top - 16.0;
+                            zones.volume_bar = icon_rc;
+                        }
+                    }
+                } else if cfg.popup_volume_style == crate::config::PopupVolumeStyle::BarBottom {
                     if let Some(target_vol) = media.app_volume {
                         self.smooth_vol = lerp(self.smooth_vol, target_vol.clamp(0.0, 1.0), (dt * 16.0).min(1.0));
                         let vol = self.smooth_vol;
@@ -2053,7 +2208,7 @@ impl ExpandedPlayerRenderer {
                         },
                         acc,
                         cfg.vis_opacity * 0.48 * alpha,
-                        cfg.vis_sensitivity,
+                        cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                     );
                 }
 
@@ -2131,7 +2286,7 @@ impl ExpandedPlayerRenderer {
                         self.smooth_bass,
                         acc,
                         cfg.vis_opacity.max(0.75) * alpha,
-                        cfg.vis_sensitivity,
+                        cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         cfg.fs_vis_height.clamp(28.0, 160.0),
                         self.wave_phase,
                     );
@@ -2146,7 +2301,7 @@ impl ExpandedPlayerRenderer {
                         art_rad,
                         acc,
                         cfg.vis_opacity * alpha,
-                        cfg.vis_sensitivity,
+                        cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         18.0,
                     );
                 }
@@ -2347,7 +2502,7 @@ impl ExpandedPlayerRenderer {
                                 },
                                 acc,
                                 cfg.vis_opacity * 0.44 * alpha,
-                                cfg.vis_sensitivity,
+                                cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                             );
                         });
                     }
@@ -2447,7 +2602,7 @@ impl ExpandedPlayerRenderer {
                             bars,
                             acc,
                             cfg.vis_opacity * alpha,
-                            cfg.vis_sensitivity,
+                            cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         );
                     } else {
                         let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
@@ -2470,7 +2625,7 @@ impl ExpandedPlayerRenderer {
                             },
                             acc,
                             cfg.vis_opacity * alpha,
-                            cfg.vis_sensitivity,
+                            cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                         );
                     }
                     y += vh + if is_fs { 18.0 } else { 10.0 };

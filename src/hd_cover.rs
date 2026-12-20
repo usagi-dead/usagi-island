@@ -144,8 +144,8 @@ fn get_soundcloud_client_id() -> Option<String> {
             break;
         }
     }
-    // Check the last 4 JS bundles (client_id is typically in one of the last bundles)
-    for url in script_urls.into_iter().rev().take(4) {
+    // Check the last 8 JS bundles (client_id is typically in one of the last bundles)
+    for url in script_urls.into_iter().rev().take(8) {
         if let Some(js_bytes) = curl_get(&url) {
             let js = String::from_utf8_lossy(&js_bytes);
             for pat in ["client_id:\"", "client_id=\"", "client_id:'"] {
@@ -248,6 +248,13 @@ pub fn spawn_hd_cover_fetch(
 
         let img_url = if is_sc {
             fetch_soundcloud_500(&query)
+                .or_else(|| {
+                    if !artist.trim().is_empty() && clean_title.trim().len() >= 3 {
+                        fetch_soundcloud_500(clean_title.trim())
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| fetch_itunes_hd(&query, &clean_title, &artist))
                 .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist))
         } else {

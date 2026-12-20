@@ -64,7 +64,7 @@ use anim::FrameClock;
 use config::{AnchorEdge, AnimationProfile, AppConfig, PopupPlacement, PositionMode, VisualStyle};
 use hotkeys::{
     apply_hotkeys, format_vk_combo, unregister_all, HK_ID_FULLSCREEN, HK_ID_NEXT,
-    HK_ID_PLAY_PAUSE, HK_ID_PREV,
+    HK_ID_PLAY_PAUSE, HK_ID_PREV, HK_ID_VOL_DOWN, HK_ID_VOL_UP,
 };
 use media::{MediaCommand, MediaController};
 use menu_window::{ContextMenuRenderer, MenuAction, MENU_DIP_H, MENU_DIP_W};
@@ -504,8 +504,6 @@ fn enforce_topmost_above_dock_safe() {
                 let cname = String::from_utf16_lossy(&cls[..clen as usize]);
                 if cname.contains("ScreenClipping")
                     || cname.contains("Snipping")
-                    || cname == "Windows.UI.Core.CoreWindow"
-                    || cname == "XamlExplorerHostIslandWindow"
                     || cname == "Microsoft-Windows-SnippingTool"
                 {
                     return;
@@ -1305,6 +1303,19 @@ unsafe extern "system" fn island_wnd_proc(
                             PlayerMode::Fullscreen
                         });
                     }
+                    HK_ID_VOL_UP | HK_ID_VOL_DOWN => {
+                        let snap = app.media.snapshot();
+                        let cur = snap.app_volume.unwrap_or(1.0);
+                        let delta = if (wparam.0 as i32) == HK_ID_VOL_UP { 0.05 } else { -0.05 };
+                        let nv = (cur + delta).clamp(0.0, 1.0);
+                        app.media.send(MediaCommand::SetVolume(nv));
+                        if !snap.source_display_name.is_empty() {
+                            app.cfg
+                                .saved_app_volumes
+                                .insert(snap.source_display_name, nv);
+                            let _ = app.cfg.save();
+                        }
+                    }
                     _ => {}
                 }
             });
@@ -1638,7 +1649,7 @@ unsafe extern "system" fn player_wnd_proc(
                             app.player_scrub_ratio =
                                 Some(app.player_renderer.zones.seek_ratio_at(x));
                         } else if app.player_vol_dragging {
-                            let v = app.player_renderer.zones.volume_ratio_at(x);
+                            let v = app.player_renderer.zones.volume_ratio_at(x, y);
                             app.media.send(MediaCommand::SetVolume(v));
                         } else {
                             let is_fs = app.player_mode == PlayerMode::Fullscreen;
@@ -1667,7 +1678,7 @@ unsafe extern "system" fn player_wnd_proc(
                             capture = true;
                         } else if hit == PlayerHit::VolumeBar {
                             app.player_vol_dragging = true;
-                            let v = app.player_renderer.zones.volume_ratio_at(x);
+                            let v = app.player_renderer.zones.volume_ratio_at(x, y);
                             app.media.send(MediaCommand::SetVolume(v));
                             capture = true;
                         }
@@ -1734,7 +1745,7 @@ unsafe extern "system" fn player_wnd_proc(
                 if app.player_vol_dragging {
                     release = true;
                     app.player_vol_dragging = false;
-                    let v = app.player_renderer.zones.volume_ratio_at(x);
+                    let v = app.player_renderer.zones.volume_ratio_at(x, y);
                     let snap = app.media.snapshot();
                     if !snap.source_display_name.is_empty() {
                         app.cfg
@@ -2195,6 +2206,11 @@ unsafe extern "system" fn studio_wnd_proc(
                         app.cfg.popup_show_volume = !app.cfg.popup_show_volume;
                         let _ = app.cfg.save();
                     }
+                    StudioControl::SetPopupVolumeStyle(s) => {
+                        app.cfg.popup_volume_style = s;
+                        app.cfg.popup_show_volume = s != config::PopupVolumeStyle::Off;
+                        let _ = app.cfg.save();
+                    }
                     StudioControl::SetPopupPlacement(pp) => {
                         app.cfg.popup_placement = pp;
                         let _ = app.cfg.save();
@@ -2439,6 +2455,11 @@ unsafe extern "system" fn studio_wnd_proc(
                             SliderId::OffsetX => app.cfg.offset_x = def.offset_x,
                             SliderId::OffsetY => app.cfg.offset_y = def.offset_y,
                             SliderId::VisSensitivity => app.cfg.vis_sensitivity = def.vis_sensitivity,
+                            SliderId::MiniVisGain => app.cfg.mini_vis_gain = def.mini_vis_gain,
+                            SliderId::PopupVisGain => app.cfg.popup_vis_gain = def.popup_vis_gain,
+                            SliderId::FsVisGain => app.cfg.fs_vis_gain = def.fs_vis_gain,
+                            SliderId::VisLowFreq => app.cfg.vis_low_freq = def.vis_low_freq,
+                            SliderId::VisHighFreq => app.cfg.vis_high_freq = def.vis_high_freq,
                             SliderId::VisSmoothing => app.cfg.vis_smoothing = def.vis_smoothing,
                             SliderId::PopupVisHeight => app.cfg.popup_vis_height = def.popup_vis_height,
                             SliderId::FsVisHeight => app.cfg.fs_vis_height = def.fs_vis_height,
@@ -2458,6 +2479,8 @@ unsafe extern "system" fn studio_wnd_proc(
                             HotkeySlot::Next => app.cfg.hk_next = def.hk_next,
                             HotkeySlot::Prev => app.cfg.hk_prev = def.hk_prev,
                             HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = def.hk_fullscreen,
+                            HotkeySlot::VolUp => app.cfg.hk_vol_up = def.hk_vol_up,
+                            HotkeySlot::VolDown => app.cfg.hk_vol_down = def.hk_vol_down,
                         }
                         apply_hotkeys(app.hwnd_island, &app.cfg);
                         let _ = app.cfg.save();
@@ -2589,6 +2612,8 @@ unsafe extern "system" fn studio_wnd_proc(
                             HotkeySlot::Next => app.cfg.hk_next = combo,
                             HotkeySlot::Prev => app.cfg.hk_prev = combo,
                             HotkeySlot::Fullscreen => app.cfg.hk_fullscreen = combo,
+                            HotkeySlot::VolUp => app.cfg.hk_vol_up = combo,
+                            HotkeySlot::VolDown => app.cfg.hk_vol_down = combo,
                         }
                         app.studio_recording_hk = None;
                         app.cfg.enable_hotkeys = true;

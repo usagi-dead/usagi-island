@@ -876,7 +876,7 @@ impl IslandRenderer {
                     rt.FillRoundedRectangle(&rr, &bg);
                 }
             }
-            VisualStyle::RustyDock | VisualStyle::VinylCard => {
+            VisualStyle::RustyDock | VisualStyle::VinylCard | VisualStyle::UsagiSignature => {
                 // Exact RustyFiles palette: #1C1C1E (dark) / #F5F5F7 (light)
                 let bg_c = if cfg.light_theme {
                     color(0.961, 0.961, 0.969, base_a)
@@ -1109,7 +1109,7 @@ impl IslandRenderer {
 
         let acc = self.smooth_accent;
         let sec = self.smooth_secondary;
-        let pad_x = 6.0f32;
+        let pad_x = 12.0f32;
         let pad_y = 4.0f32;
         let bar_h = cfg.height as f32;
         let radius = match cfg.style {
@@ -1493,7 +1493,7 @@ impl IslandRenderer {
                             full_vis,
                             acc,
                             cfg.vis_opacity * 0.44,
-                            cfg.vis_sensitivity,
+                            cfg.vis_sensitivity * cfg.mini_vis_gain,
                         );
                     });
                 }
@@ -1558,7 +1558,7 @@ impl IslandRenderer {
                         art_rad,
                         acc,
                         cfg.vis_opacity.max(0.95),
-                        cfg.vis_sensitivity * 1.45,
+                        cfg.vis_sensitivity * cfg.mini_vis_gain * 1.45,
                         10.5,
                     );
                 }
@@ -1610,7 +1610,7 @@ impl IslandRenderer {
                                 in_vis,
                                 [1.0, 1.0, 1.0],
                                 cfg.vis_opacity * 0.85,
-                                cfg.vis_sensitivity,
+                                cfg.vis_sensitivity * cfg.mini_vis_gain,
                             );
                         });
                     }
@@ -1830,7 +1830,7 @@ impl IslandRenderer {
                                     vis_area,
                                     acc,
                                     cfg.vis_opacity,
-                                    cfg.vis_sensitivity,
+                                    cfg.vis_sensitivity * cfg.mini_vis_gain,
                                 );
                                 text_right -= vis_w + 8.0;
                             }
@@ -1852,7 +1852,7 @@ impl IslandRenderer {
                                 vis_area,
                                 acc,
                                 cfg.vis_opacity * 0.45,
-                                cfg.vis_sensitivity,
+                                cfg.vis_sensitivity * cfg.mini_vis_gain,
                             );
                         }
                         _ => {}

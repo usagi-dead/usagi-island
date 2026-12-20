@@ -10,6 +10,8 @@ pub const HK_ID_PLAY_PAUSE: i32 = 1;
 pub const HK_ID_NEXT: i32 = 2;
 pub const HK_ID_PREV: i32 = 3;
 pub const HK_ID_FULLSCREEN: i32 = 4;
+pub const HK_ID_VOL_UP: i32 = 5;
+pub const HK_ID_VOL_DOWN: i32 = 6;
 
 pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let trimmed = spec.trim();
@@ -128,7 +130,14 @@ pub fn format_vk_combo(ctrl: bool, alt: bool, shift: bool, win: bool, vk: u32) -
 
 pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     unsafe {
-        for id in [HK_ID_PLAY_PAUSE, HK_ID_NEXT, HK_ID_PREV, HK_ID_FULLSCREEN] {
+        for id in [
+            HK_ID_PLAY_PAUSE,
+            HK_ID_NEXT,
+            HK_ID_PREV,
+            HK_ID_FULLSCREEN,
+            HK_ID_VOL_UP,
+            HK_ID_VOL_DOWN,
+        ] {
             let _ = UnregisterHotKey(hwnd, id);
         }
         if !cfg.enable_hotkeys {
@@ -139,6 +148,8 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             (HK_ID_NEXT, &cfg.hk_next),
             (HK_ID_PREV, &cfg.hk_prev),
             (HK_ID_FULLSCREEN, &cfg.hk_fullscreen),
+            (HK_ID_VOL_UP, &cfg.hk_vol_up),
+            (HK_ID_VOL_DOWN, &cfg.hk_vol_down),
         ];
         for (id, spec) in bindings {
             if let Some((mods, vk)) = parse_hotkey(spec) {
@@ -150,7 +161,14 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
 
 pub fn unregister_all(hwnd: HWND) {
     unsafe {
-        for id in [HK_ID_PLAY_PAUSE, HK_ID_NEXT, HK_ID_PREV, HK_ID_FULLSCREEN] {
+        for id in [
+            HK_ID_PLAY_PAUSE,
+            HK_ID_NEXT,
+            HK_ID_PREV,
+            HK_ID_FULLSCREEN,
+            HK_ID_VOL_UP,
+            HK_ID_VOL_DOWN,
+        ] {
             let _ = UnregisterHotKey(hwnd, id);
         }
     }

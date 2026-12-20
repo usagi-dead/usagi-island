@@ -12,9 +12,9 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::config::{
     AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsCoverStyle, FsVisPlacement,
-    FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement, PositionMode,
-    ProgressBarStyle, TaskbarVisPlacement, VinylMode, VisDirection, VisualStyle, VisualizerMode,
-    VpnBadgeStyle, VpnSplitMode,
+    FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement,
+    PopupVolumeStyle, PositionMode, ProgressBarStyle, TaskbarVisPlacement, VinylMode,
+    VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
 };
 use crate::render::{color, rect_contains, LayeredSurface};
 use crate::updater::UpdateStatus;
@@ -28,6 +28,8 @@ pub enum HotkeySlot {
     Next,
     Prev,
     Fullscreen,
+    VolUp,
+    VolDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,11 @@ pub enum SliderId {
     OffsetX,
     OffsetY,
     VisSensitivity,
+    MiniVisGain,
+    PopupVisGain,
+    FsVisGain,
+    VisLowFreq,
+    VisHighFreq,
     VisSmoothing,
     PopupVisHeight,
     FsVisHeight,
@@ -95,6 +102,7 @@ pub enum StudioControl {
     TogglePopupBorder,
     ToggleAutostart,
     TogglePopupVolume,
+    SetPopupVolumeStyle(PopupVolumeStyle),
     SetPopupPlacement(PopupPlacement),
     SetPopupAnimDir(PopupAnimDir),
     ToggleCoverClickPause,
@@ -1714,6 +1722,17 @@ impl SettingsStudioRenderer {
                             &mut self.controls,
                         );
                     }
+                    if cfg.taskbar_vis_placement != TaskbarVisPlacement::Off {
+                        draw_slider_card(
+                            &mut y,
+                            "Сила визуализатора",
+                            "Индивидуальное усиление визуализатора мини-плеера (помогает при тихой музыке)",
+                            &format!("{:.0}%", cfg.mini_vis_gain * 100.0),
+                            (cfg.mini_vis_gain - 0.3) / 2.7,
+                            SliderId::MiniVisGain,
+                            &mut self.controls,
+                        );
+                    }
                 }
                 1 => {
                     // ==================== TAB 1: БОЛЬШОЙ ПЛЕЕР ====================
@@ -1800,12 +1819,22 @@ impl SettingsStudioRenderer {
                         StudioControl::TogglePopupProgressGlow,
                         &mut self.controls,
                     );
-                    draw_toggle_card(
+                    draw_select_card(
                         &mut y,
-                        "Ползунок громкости приложения",
-                        "Показывает индивидуальную регулировку громкости активного плеера",
-                        cfg.popup_show_volume,
-                        StudioControl::TogglePopupVolume,
+                        15,
+                        "Регулировка громкости",
+                        "Полоса снизу карточки, компактная кнопка справа (слайдер вверх) или выкл",
+                        cfg.popup_volume_style.label(),
+                        PopupVolumeStyle::ALL
+                            .iter()
+                            .map(|&s| {
+                                (
+                                    s.label(),
+                                    cfg.popup_volume_style == s,
+                                    StudioControl::SetPopupVolumeStyle(s),
+                                )
+                            })
+                            .collect(),
                         &mut self.controls,
                     );
 
@@ -1889,6 +1918,17 @@ impl SettingsStudioRenderer {
                             &format!("{:.0} px", cfg.popup_vis_height),
                             (cfg.popup_vis_height - 16.0) / 104.0,
                             SliderId::PopupVisHeight,
+                            &mut self.controls,
+                        );
+                    }
+                    if cfg.popup_vis_placement != PopupVisPlacement::Off {
+                        draw_slider_card(
+                            &mut y,
+                            "Сила визуализатора",
+                            "Индивидуальное усиление визуализатора большого плеера",
+                            &format!("{:.0}%", cfg.popup_vis_gain * 100.0),
+                            (cfg.popup_vis_gain - 0.3) / 2.7,
+                            SliderId::PopupVisGain,
                             &mut self.controls,
                         );
                     }
@@ -1990,6 +2030,15 @@ impl SettingsStudioRenderer {
                             SliderId::FsVisHeight,
                             &mut self.controls,
                         );
+                        draw_slider_card(
+                            &mut y,
+                            "Сила визуализатора",
+                            "Индивидуальное усиление визуализатора в полноэкранном режиме",
+                            &format!("{:.0}%", cfg.fs_vis_gain * 100.0),
+                            (cfg.fs_vis_gain - 0.3) / 2.7,
+                            SliderId::FsVisGain,
+                            &mut self.controls,
+                        );
                     }
 
                     draw_sec(&mut y, "Обложка и фон");
@@ -2039,6 +2088,24 @@ impl SettingsStudioRenderer {
                         &format!("{:.0}%", cfg.vis_smoothing * 100.0),
                         cfg.vis_smoothing / 0.92,
                         SliderId::VisSmoothing,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Нижняя граница частот (Бас)",
+                        "С какой части спектра начинается анализ (меньше — больше саб-баса)",
+                        &format!("{:.0}%", cfg.vis_low_freq * 100.0),
+                        cfg.vis_low_freq / 0.45,
+                        SliderId::VisLowFreq,
+                        &mut self.controls,
+                    );
+                    draw_slider_card(
+                        &mut y,
+                        "Верхняя граница частот (Верха)",
+                        "До какой частоты анализируется спектр (меньше — фокус на басах и вокале)",
+                        &format!("{:.0}%", cfg.vis_high_freq * 100.0),
+                        (cfg.vis_high_freq - 0.20) / 0.80,
+                        SliderId::VisHighFreq,
                         &mut self.controls,
                     );
 
@@ -2504,6 +2571,8 @@ impl SettingsStudioRenderer {
                         ("Следующий трек", &cfg.hk_next, HotkeySlot::Next),
                         ("Предыдущий трек", &cfg.hk_prev, HotkeySlot::Prev),
                         ("Полноэкранный плеер", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
+                        ("Громкость плеера +", &cfg.hk_vol_up, HotkeySlot::VolUp),
+                        ("Громкость плеера −", &cfg.hk_vol_down, HotkeySlot::VolDown),
                     ];
                     let hk_desc = "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).";
                     let hk_desc_h = measure_desc_h(hk_desc, (pw - 32.0).max(120.0));
@@ -2770,21 +2839,109 @@ impl SettingsStudioRenderer {
                         draw_slider_card(
                             &mut y,
                             "Отступ по горизонтали (X)",
-                            "Смещение мини-плеера от выбранного края по оси X",
+                            "Смещение мини-плеера от выбранного края по оси X (0–200 px)",
                             &format!("{} px", cfg.offset_x),
-                            (cfg.offset_x as f32 + 200.0) / 800.0,
+                            (cfg.offset_x as f32 / 200.0).clamp(0.0, 1.0),
                             SliderId::OffsetX,
                             &mut self.controls,
                         );
                         draw_slider_card(
                             &mut y,
                             "Отступ по вертикали (Y)",
-                            "Смещение мини-плеера от выбранного края по оси Y",
+                            "Смещение мини-плеера от выбранного края по оси Y (0–80 px)",
                             &format!("{} px", cfg.offset_y),
-                            (cfg.offset_y as f32 + 40.0) / 140.0,
+                            (cfg.offset_y as f32 / 80.0).clamp(0.0, 1.0),
                             SliderId::OffsetY,
                             &mut self.controls,
                         );
+                        // Compact 1px Nudge Card (X -1 / X +1 / Y -1 / Y +1)
+                        {
+                            let nh = 54.0f32;
+                            let nrc = D2D_RECT_F {
+                                left: px,
+                                top: y,
+                                right: px + pw,
+                                bottom: y + nh,
+                            };
+                            if nrc.bottom > view_top && nrc.top < view_bottom {
+                                if let Some(ref b) = card_bg_b {
+                                    rt.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT { rect: nrc, radiusX: 6.0, radiusY: 6.0 },
+                                        b,
+                                    );
+                                }
+                                if let Some(ref br) = card_br_b {
+                                    rt.DrawRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT { rect: nrc, radiusX: 6.0, radiusY: 6.0 },
+                                        br,
+                                        1.0,
+                                        None,
+                                    );
+                                }
+                                if let Some(ref tb) = title_b {
+                                    let nw: Vec<u16> = "Точная подгонка (±1 px)".encode_utf16().collect();
+                                    rt.DrawText(
+                                        &nw,
+                                        &self.lbl_fmt,
+                                        &D2D_RECT_F {
+                                            left: nrc.left + 16.0,
+                                            top: nrc.top + 17.0,
+                                            right: nrc.right - 250.0,
+                                            bottom: nrc.bottom - 14.0,
+                                        },
+                                        tb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                                let btns = [
+                                    ("X −1", StudioControl::NudgeOffsetX(-1)),
+                                    ("X +1", StudioControl::NudgeOffsetX(1)),
+                                    ("Y −1", StudioControl::NudgeOffsetY(-1)),
+                                    ("Y +1", StudioControl::NudgeOffsetY(1)),
+                                ];
+                                let bw = 52.0f32;
+                                let gap = 6.0f32;
+                                let start_x = nrc.right - 14.0 - (bw * 4.0 + gap * 3.0);
+                                let by = nrc.top + (nh - 28.0) * 0.5;
+                                for (i, (lbl, ctrl)) in btns.into_iter().enumerate() {
+                                    let bx = start_x + i as f32 * (bw + gap);
+                                    let brc = D2D_RECT_F {
+                                        left: bx,
+                                        top: by,
+                                        right: bx + bw,
+                                        bottom: by + 28.0,
+                                    };
+                                    if let Ok(bb) = rt.CreateSolidColorBrush(
+                                        &if is_hov(brc) {
+                                            color(0.24, 0.24, 0.27, 0.99)
+                                        } else {
+                                            color(0.18, 0.18, 0.20, 0.99)
+                                        },
+                                        None,
+                                    ) {
+                                        rt.FillRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT { rect: brc, radiusX: 5.0, radiusY: 5.0 },
+                                            &bb,
+                                        );
+                                    }
+                                    if let Some(ref br) = card_br_b {
+                                        rt.DrawRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT { rect: brc, radiusX: 5.0, radiusY: 5.0 },
+                                            br,
+                                            1.0,
+                                            None,
+                                        );
+                                    }
+                                    if let Some(ref tb) = title_b {
+                                        let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                        rt.DrawText(&lw, &self.chip_fmt, &brc, tb, Default::default(), Default::default());
+                                    }
+                                    self.controls.push((brc, ctrl));
+                                }
+                            }
+                            y += nh + 6.0;
+                        }
                     }
 
                     draw_sec(&mut y, "Поведение и автозапуск");
@@ -3083,9 +3240,18 @@ pub fn apply_slider_ratio(cfg: &mut AppConfig, id: SliderId, ratio: f32) {
         SliderId::BorderOpacity => cfg.border_opacity = r * 0.40,
         SliderId::CoverGlow => cfg.cover_glow_strength = r,
         SliderId::CapsuleGap => cfg.capsule_gap = (2.0 + r * 22.0).round() as i32,
-        SliderId::OffsetX => cfg.offset_x = (-200.0 + r * 800.0).round() as i32,
-        SliderId::OffsetY => cfg.offset_y = (-40.0 + r * 140.0).round() as i32,
+        SliderId::OffsetX => cfg.offset_x = (r * 200.0).round() as i32,
+        SliderId::OffsetY => cfg.offset_y = (r * 80.0).round() as i32,
         SliderId::VisSensitivity => cfg.vis_sensitivity = 0.4 + r * 2.6,
+        SliderId::MiniVisGain => cfg.mini_vis_gain = 0.3 + r * 2.7,
+        SliderId::PopupVisGain => cfg.popup_vis_gain = 0.3 + r * 2.7,
+        SliderId::FsVisGain => cfg.fs_vis_gain = 0.3 + r * 2.7,
+        SliderId::VisLowFreq => {
+            cfg.vis_low_freq = (r * 0.45).min(cfg.vis_high_freq - 0.10).max(0.0);
+        }
+        SliderId::VisHighFreq => {
+            cfg.vis_high_freq = (0.20 + r * 0.80).max(cfg.vis_low_freq + 0.10).min(1.0);
+        }
         SliderId::VisSmoothing => cfg.vis_smoothing = r * 0.92,
         SliderId::PopupVisHeight => cfg.popup_vis_height = (16.0 + r * 104.0).round(),
         SliderId::FsVisHeight => cfg.fs_vis_height = (28.0 + r * 132.0).round(),
