@@ -673,7 +673,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                             artist.clone(),
                             fresh_bytes.is_some(),
                             Arc::clone(hd_cache),
-                            move |_k, hd_bytes| {
+                            move |_k, hd_bytes, sc_dur| {
                                 let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
                                     .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
                                 if let Ok(mut g) = st_ref.lock() {
@@ -683,6 +683,11 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                                         g.cover_version = g.cover_version.wrapping_add(1);
                                         g.accent_rgb = acc_hd;
                                         g.secondary_rgb = sec_hd;
+                                        if g.duration_secs < 0.5 {
+                                            if let Some(d) = sc_dur {
+                                                g.duration_secs = d;
+                                            }
+                                        }
                                     }
                                 }
                             },

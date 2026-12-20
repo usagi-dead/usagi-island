@@ -168,7 +168,7 @@ fn get_soundcloud_client_id() -> Option<String> {
     None
 }
 
-fn fetch_soundcloud_500(query: &str) -> Option<String> {
+fn fetch_soundcloud_500(query: &str) -> Option<(String, Option<f64>)> {
     let cid = get_soundcloud_client_id()?;
     let url = format!(
         "https://api-v2.soundcloud.com/search/tracks?q={}&client_id={}&limit=3",
@@ -179,6 +179,11 @@ fn fetch_soundcloud_500(query: &str) -> Option<String> {
     let val: serde_json::Value = serde_json::from_slice(&data).ok()?;
     let col = val.get("collection")?.as_array()?;
     for item in col {
+        let dur_secs = item
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .map(|ms| ms / 1000.0)
+            .filter(|&s| s > 1.0 && s < 36_000.0);
         let art = item
             .get("artwork_url")
             .and_then(|v| v.as_str())
@@ -195,7 +200,7 @@ fn fetch_soundcloud_500(query: &str) -> Option<String> {
                     .replace("-t300x300.", "-t500x500.")
                     .replace("-badge.", "-t500x500.")
                     .replace("-small.", "-t500x500.");
-                return Some(hd);
+                return Some((hd, dur_secs));
             }
         }
     }
@@ -213,7 +218,7 @@ pub fn spawn_hd_cover_fetch(
     artist: String,
     has_smtc_cover: bool,
     cache: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
-    on_ready: impl FnOnce(String, Vec<u8>) + Send + 'static,
+    on_ready: impl FnOnce(String, Vec<u8>, Option<f64>) + Send + 'static,
 ) {
     let is_sc = source_name == "SoundCloud";
     let is_ym = source_name == "Яндекс Музыка";
@@ -226,7 +231,7 @@ pub fn spawn_hd_cover_fetch(
         if let Some(existing) = map.get(&key) {
             if let Some(bytes) = existing.clone() {
                 drop(map);
-                on_ready(key, bytes);
+                on_ready(key, bytes, None);
             }
             return;
         }
@@ -246,20 +251,24 @@ pub fn spawn_hd_cover_fetch(
             return;
         }
 
-        let img_url = if is_sc {
-            fetch_soundcloud_500(&query)
-                .or_else(|| {
-                    if !artist.trim().is_empty() && clean_title.trim().len() >= 3 {
-                        fetch_soundcloud_500(clean_title.trim())
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| fetch_itunes_hd(&query, &clean_title, &artist))
-                .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist))
+        let (img_url, sc_dur) = if is_sc {
+            if let Some((u, d)) = fetch_soundcloud_500(&query).or_else(|| {
+                if !artist.trim().is_empty() && clean_title.trim().len() >= 3 {
+                    fetch_soundcloud_500(clean_title.trim())
+                } else {
+                    None
+                }
+            }) {
+                (Some(u), d)
+            } else {
+                let fb = fetch_itunes_hd(&query, &clean_title, &artist)
+                    .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist));
+                (fb, None)
+            }
         } else {
-            fetch_itunes_hd(&query, &clean_title, &artist)
-                .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist))
+            let fb = fetch_itunes_hd(&query, &clean_title, &artist)
+                .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist));
+            (fb, None)
         };
         let mut succeeded = false;
         if let Some(url) = img_url {
@@ -271,7 +280,7 @@ pub fn spawn_hd_cover_fetch(
                         }
                         map.insert(key.clone(), Some(bytes.clone()));
                     }
-                    on_ready(key.clone(), bytes);
+                    on_ready(key.clone(), bytes, sc_dur);
                     succeeded = true;
                 }
             }
