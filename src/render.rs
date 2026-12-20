@@ -1498,6 +1498,35 @@ impl IslandRenderer {
                     });
                 }
 
+                // 0.5 BackgroundFill Progress Bar (strictly BEHIND cover art, text & buttons!)
+                if cfg.show_progress_bar
+                    && cfg.progress_bar_style == crate::config::ProgressBarStyle::BackgroundFill
+                    && media.duration_secs > 0.5
+                    && mw > 80.0
+                {
+                    let ratio = media.progress_ratio();
+                    let fill_w = (mr.right - mr.left) * ratio;
+                    if fill_w > 2.0 {
+                        let fill_alpha = if cfg.progress_glow { 0.22 } else { 0.14 };
+                        with_rounded_clip(factory, rt, mr, radius, || {
+                            if let Ok(fl) = rt.CreateSolidColorBrush(
+                                &color(acc[0], acc[1], acc[2], fill_alpha),
+                                None,
+                            ) {
+                                rt.FillRectangle(
+                                    &D2D_RECT_F {
+                                        left: mr.left,
+                                        top: mr.top,
+                                        right: mr.left + fill_w,
+                                        bottom: mr.bottom,
+                                    },
+                                    &fl,
+                                );
+                            }
+                        });
+                    }
+                }
+
                 // 1. Rounded Cover Art (with subtle Apple-Music play/pause scale lift!)
                 let art_pad = 5.0f32;
                 let art_base = (mh - art_pad * 2.0).clamp(22.0, 44.0);
@@ -1998,31 +2027,8 @@ impl IslandRenderer {
                                 }
                             }
                         }
-                        crate::config::ProgressBarStyle::BackgroundFill => {
-                            let fill_w = (mr.right - mr.left) * ratio;
-                            if fill_w > 2.0 {
-                                let fill_alpha = if cfg.progress_glow { 0.22 } else { 0.14 };
-                                if let Ok(fl) = rt.CreateSolidColorBrush(
-                                    &color(acc[0], acc[1], acc[2], fill_alpha),
-                                    None,
-                                ) {
-                                    rt.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F {
-                                                left: mr.left,
-                                                top: mr.top,
-                                                right: mr.left + fill_w,
-                                                bottom: mr.bottom,
-                                            },
-                                            radiusX: radius,
-                                            radiusY: radius,
-                                        },
-                                        &fl,
-                                    );
-                                }
-                            }
-                        }
-                        crate::config::ProgressBarStyle::Off => {}
+                        crate::config::ProgressBarStyle::BackgroundFill
+                        | crate::config::ProgressBarStyle::Off => {}
                     }
                 }
             }
