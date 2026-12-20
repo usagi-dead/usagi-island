@@ -1083,13 +1083,11 @@ fn render_tick() {
                 app.media.send(MediaCommand::SetVolume(saved_v));
             }
         }
-        let vis_needed = ((app.cfg.visualizer_mode != config::VisualizerMode::Off
-            && (app.cfg.taskbar_vis_placement != config::TaskbarVisPlacement::Off
-                || (app.player_mode == PlayerMode::Popup
-                    && app.cfg.popup_vis_placement != config::PopupVisPlacement::Off)))
+        let vis_needed = ((app.cfg.taskbar_vis_placement != config::TaskbarVisPlacement::Off)
+            || (app.player_mode == PlayerMode::Popup
+                && app.cfg.popup_vis_placement != config::PopupVisPlacement::Off)
             || (app.player_mode == PlayerMode::Fullscreen
-                && app.cfg.fs_vis_mode != config::VisualizerMode::Off
-                && app.cfg.fs_vis_placement != config::FsVisPlacement::Off))
+                && app.cfg.fs_vis_mode != config::VisualizerMode::Off))
             && media.is_playing
             && (!app.hidden_by_fs || app.player_mode == PlayerMode::Fullscreen);
         app.vis
@@ -2136,6 +2134,14 @@ unsafe extern "system" fn studio_wnd_proc(
                     }
                     StudioControl::PopupVis(pp) => {
                         app.cfg.popup_vis_placement = pp;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::PopupVisMode(vm) => {
+                        app.cfg.popup_vis_mode = vm;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::PopupVisDir(vd) => {
+                        app.cfg.popup_vis_dir = vd;
                         let _ = app.cfg.save();
                     }
                     StudioControl::FsLayout(fl) => {

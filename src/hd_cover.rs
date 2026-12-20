@@ -21,7 +21,14 @@ fn url_encode(s: &str) -> String {
 
 fn curl_get(url: &str) -> Option<Vec<u8>> {
     let out = Command::new("curl.exe")
-        .args(["-sL", "--max-time", "4", "-A", "UsagiIsland/1.0", url])
+        .args([
+            "-sL",
+            "--max-time",
+            "5",
+            "-A",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            url,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -115,29 +122,81 @@ fn fetch_deezer_hd(query: &str, req_title: &str, req_artist: &str) -> Option<Str
     None
 }
 
+fn get_soundcloud_client_id() -> Option<String> {
+    static SC_CID: std::sync::OnceLock<Mutex<Option<String>>> = std::sync::OnceLock::new();
+    let lock = SC_CID.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = lock.lock() {
+        if let Some(ref cid) = *g {
+            return Some(cid.clone());
+        }
+    }
+
+    let html_bytes = curl_get("https://soundcloud.com/")?;
+    let html = String::from_utf8_lossy(&html_bytes);
+    let mut script_urls = Vec::new();
+    let mut rest = html.as_ref();
+    while let Some(pos) = rest.find("https://a-v2.sndcdn.com/assets/") {
+        let sub = &rest[pos..];
+        if let Some(end) = sub.find(".js") {
+            script_urls.push(sub[..end + 3].to_string());
+            rest = &sub[end + 3..];
+        } else {
+            break;
+        }
+    }
+    // Check the last 4 JS bundles (client_id is typically in one of the last bundles)
+    for url in script_urls.into_iter().rev().take(4) {
+        if let Some(js_bytes) = curl_get(&url) {
+            let js = String::from_utf8_lossy(&js_bytes);
+            for pat in ["client_id:\"", "client_id=\"", "client_id:'"] {
+                if let Some(p) = js.find(pat) {
+                    let after = &js[p + pat.len()..];
+                    let end = after
+                        .find(|c: char| !c.is_ascii_alphanumeric())
+                        .unwrap_or(0);
+                    if end >= 20 && end <= 48 {
+                        let cid = after[..end].to_string();
+                        if let Ok(mut g) = lock.lock() {
+                            *g = Some(cid.clone());
+                        }
+                        return Some(cid);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn fetch_soundcloud_500(query: &str) -> Option<String> {
+    let cid = get_soundcloud_client_id()?;
     let url = format!(
-        "https://soundcloud.com/search/sounds?q={}",
-        url_encode(query)
+        "https://api-v2.soundcloud.com/search/tracks?q={}&client_id={}&limit=3",
+        url_encode(query),
+        url_encode(&cid)
     );
     let data = curl_get(&url)?;
-    let html = String::from_utf8_lossy(&data);
-    // SoundCloud embeds track artwork URLs like https://i1.sndcdn.com/artworks-XXXX-large.jpg
-    let prefix = "https://i1.sndcdn.com/artworks-";
-    if let Some(pos) = html.find(prefix) {
-        let rest = &html[pos..];
-        let end = rest
-            .find(|c: char| c == '"' || c == '\'' || c == '\\' || c == '<' || c.is_whitespace())
-            .unwrap_or(rest.len().min(160));
-        let raw_url = &rest[..end];
-        if raw_url.len() > prefix.len() + 6 {
-            let hd = raw_url
-                .replace("-large.", "-t500x500.")
-                .replace("-t200x200.", "-t500x500.")
-                .replace("-t300x300.", "-t500x500.")
-                .replace("-badge.", "-t500x500.")
-                .replace("-small.", "-t500x500.");
-            return Some(hd);
+    let val: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let col = val.get("collection")?.as_array()?;
+    for item in col {
+        let art = item
+            .get("artwork_url")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                item.get("user")
+                    .and_then(|u| u.get("avatar_url"))
+                    .and_then(|v| v.as_str())
+            });
+        if let Some(raw) = art {
+            if raw.contains("sndcdn.com") {
+                let hd = raw
+                    .replace("-large.", "-t500x500.")
+                    .replace("-t200x200.", "-t500x500.")
+                    .replace("-t300x300.", "-t500x500.")
+                    .replace("-badge.", "-t500x500.")
+                    .replace("-small.", "-t500x500.");
+                return Some(hd);
+            }
         }
     }
     None

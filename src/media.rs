@@ -69,6 +69,7 @@ pub struct MediaState {
     pub repeat_mode: u8,
     pub sample_instant: Option<Instant>,
     pub cover_bytes: Option<Arc<Vec<u8>>>,
+    pub hd_cover_key: String,
     pub cover_version: u64,
     pub accent_rgb: [f32; 3],
     pub secondary_rgb: [f32; 3],
@@ -93,6 +94,7 @@ impl Default for MediaState {
             repeat_mode: 0,
             sample_instant: None,
             cover_bytes: None,
+            hd_cover_key: String::new(),
             cover_version: 0,
             accent_rgb: [0.42, 0.74, 1.0],
             secondary_rgb: [0.16, 0.22, 0.34],
@@ -591,11 +593,12 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let live_modes: Option<(bool, u8)> = None;
             let _ = &mut last_modes_poll;
             let cur_known_dur = state.lock().map(|g| g.duration_secs).unwrap_or(0.0);
+            let uia_interval = if is_playing { 1500 } else { 5000 };
             let need_uia = dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other
                 && (source_changed
-                    || (cur_known_dur < 0.5 && last_uia_poll.elapsed() >= Duration::from_millis(1200))
-                    || last_uia_poll.elapsed() >= Duration::from_millis(6000));
+                    || (cur_known_dur < 0.5 && last_uia_poll.elapsed() >= Duration::from_millis(450))
+                    || last_uia_poll.elapsed() >= Duration::from_millis(uia_interval));
             if need_uia {
                 last_uia_poll = Instant::now();
                 if let Some((u_pos, u_dur)) = query_desktop_timeline(kind) {
@@ -676,6 +679,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                                 if let Ok(mut g) = st_ref.lock() {
                                     if g.title == t_clone && g.artist == a_clone {
                                         g.cover_bytes = Some(Arc::new(hd_bytes));
+                                        g.hd_cover_key = _k;
                                         g.cover_version = g.cover_version.wrapping_add(1);
                                         g.accent_rgb = acc_hd;
                                         g.secondary_rgb = sec_hd;
@@ -693,11 +697,11 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 new_cover = Some((fresh_bytes, acc, sec));
             } else if should_recheck_thumb {
                 last_cover_recheck = Instant::now();
-                // Do not overwrite an already-loaded HD cover (>12KB) with a blurry SMTC thumbnail
+                // Do not overwrite an already-loaded HD cover FOR THIS EXACT TRACK with a blurry SMTC thumbnail
                 let already_has_hd = state
                     .lock()
                     .ok()
-                    .and_then(|g| g.cover_bytes.as_ref().map(|b| b.len() > 12_000))
+                    .map(|g| g.hd_cover_key == track_key)
                     .unwrap_or(false);
                 if !already_has_hd {
                     let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);

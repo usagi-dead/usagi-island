@@ -1548,8 +1548,7 @@ impl IslandRenderer {
                     (radius - 4.0).clamp(6.0, 12.0)
                 };
 
-                if cfg.visualizer_mode != VisualizerMode::Off
-                    && cfg.taskbar_vis_placement == TaskbarVisPlacement::AroundCover
+                if cfg.taskbar_vis_placement == TaskbarVisPlacement::AroundCover
                     && media.is_playing
                 {
                     draw_visualizer_around_rect(
@@ -1558,9 +1557,9 @@ impl IslandRenderer {
                         art_rect,
                         art_rad,
                         acc,
-                        cfg.vis_opacity,
-                        cfg.vis_sensitivity,
-                        6.0,
+                        cfg.vis_opacity.max(0.95),
+                        cfg.vis_sensitivity * 1.45,
+                        10.5,
                     );
                 }
 

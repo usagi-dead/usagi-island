@@ -71,6 +71,8 @@ pub enum StudioControl {
     Visualizer(VisualizerMode),
     TaskbarVis(TaskbarVisPlacement),
     PopupVis(PopupVisPlacement),
+    PopupVisMode(VisualizerMode),
+    PopupVisDir(VisDirection),
     VisDir(VisDirection),
     AnimProfile(AnimationProfile),
     FsLayout(FullscreenLayout),
@@ -1641,6 +1643,77 @@ impl SettingsStudioRenderer {
                             &mut self.controls,
                         );
                     }
+
+                    draw_sec(&mut y, "Визуализатор мини-плеера");
+                    let tv_items: Vec<(&'static str, bool, StudioControl)> =
+                        TaskbarVisPlacement::ALL
+                            .iter()
+                            .copied()
+                            .map(|tv| {
+                                (
+                                    tv.label(),
+                                    cfg.taskbar_vis_placement == tv,
+                                    StudioControl::TaskbarVis(tv),
+                                )
+                            })
+                            .collect();
+                    draw_select_card(
+                        &mut y,
+                        30,
+                        "Расположение визуализатора",
+                        "Где отображать аудио-спектр внутри мини-плеера (или выключить его)",
+                        cfg.taskbar_vis_placement.label(),
+                        tv_items,
+                        &mut self.controls,
+                    );
+                    if cfg.taskbar_vis_placement != TaskbarVisPlacement::Off
+                        && cfg.taskbar_vis_placement != TaskbarVisPlacement::AroundCover
+                    {
+                        let vm_items: Vec<(&'static str, bool, StudioControl)> = [
+                            VisualizerMode::Bars,
+                            VisualizerMode::Mirrored,
+                            VisualizerMode::Wave,
+                        ]
+                        .iter()
+                        .copied()
+                        .map(|vm| {
+                            (
+                                vm.label(),
+                                cfg.visualizer_mode == vm,
+                                StudioControl::Visualizer(vm),
+                            )
+                        })
+                        .collect();
+                        draw_select_card(
+                            &mut y,
+                            31,
+                            "Стиль визуализатора",
+                            "Форма отображения спектра именно в мини-плеере",
+                            cfg.visualizer_mode.label(),
+                            vm_items,
+                            &mut self.controls,
+                        );
+                        let vd_items: Vec<(&'static str, bool, StudioControl)> = VisDirection::ALL
+                            .iter()
+                            .copied()
+                            .map(|vd| {
+                                (
+                                    vd.label(),
+                                    cfg.vis_direction == vd,
+                                    StudioControl::VisDir(vd),
+                                )
+                            })
+                            .collect();
+                        draw_select_card(
+                            &mut y,
+                            32,
+                            "Направление частот",
+                            "Откуда растут низкие и высокие частоты в мини-плеере",
+                            cfg.vis_direction.label(),
+                            vd_items,
+                            &mut self.controls,
+                        );
+                    }
                 }
                 1 => {
                     // ==================== TAB 1: БОЛЬШОЙ ПЛЕЕР ====================
@@ -1752,16 +1825,67 @@ impl SettingsStudioRenderer {
                         &mut y,
                         12,
                         "Расположение визуализатора",
-                        "Где рисуется аудио-волна внутри карточки большого плеера",
+                        "Где рисуется аудио-волна внутри карточки большого плеера (или выключить)",
                         cfg.popup_vis_placement.label(),
                         pv_items,
                         &mut self.controls,
                     );
-                    if cfg.popup_vis_placement != PopupVisPlacement::Off {
+                    if cfg.popup_vis_placement != PopupVisPlacement::Off
+                        && cfg.popup_vis_placement != PopupVisPlacement::AroundCover
+                    {
+                        let pvm_items: Vec<(&'static str, bool, StudioControl)> = [
+                            VisualizerMode::Bars,
+                            VisualizerMode::Mirrored,
+                            VisualizerMode::Wave,
+                        ]
+                        .iter()
+                        .copied()
+                        .map(|vm| {
+                            (
+                                vm.label(),
+                                cfg.popup_vis_mode == vm,
+                                StudioControl::PopupVisMode(vm),
+                            )
+                        })
+                        .collect();
+                        draw_select_card(
+                            &mut y,
+                            13,
+                            "Стиль визуализатора",
+                            "Форма отображения спектра именно в большом плеере",
+                            cfg.popup_vis_mode.label(),
+                            pvm_items,
+                            &mut self.controls,
+                        );
+                        let pvd_items: Vec<(&'static str, bool, StudioControl)> = VisDirection::ALL
+                            .iter()
+                            .copied()
+                            .map(|vd| {
+                                (
+                                    vd.label(),
+                                    cfg.popup_vis_dir == vd,
+                                    StudioControl::PopupVisDir(vd),
+                                )
+                            })
+                            .collect();
+                        draw_select_card(
+                            &mut y,
+                            14,
+                            "Направление частот",
+                            "Откуда растут низкие и высокие частоты в большом плеере",
+                            cfg.popup_vis_dir.label(),
+                            pvd_items,
+                            &mut self.controls,
+                        );
+                    }
+                    if matches!(
+                        cfg.popup_vis_placement,
+                        PopupVisPlacement::InsideFluentCard | PopupVisPlacement::BelowCover
+                    ) {
                         draw_slider_card(
                             &mut y,
                             "Высота визуализатора в поп-апе",
-                            "Вертикальный размах волны в нижней части Fluent-карточки",
+                            "Вертикальный размах волны внутри Fluent-карточки или под обложкой",
                             &format!("{:.0} px", cfg.popup_vis_height),
                             (cfg.popup_vis_height - 16.0) / 104.0,
                             SliderId::PopupVisHeight,
@@ -1898,68 +2022,7 @@ impl SettingsStudioRenderer {
                 }
                 3 => {
                     // ==================== TAB 3: ЗВУК И АНИМАЦИЯ ====================
-                    draw_sec(&mut y, "Настройки аудио-визуализатора");
-                    let tv_items: Vec<(&'static str, bool, StudioControl)> =
-                        TaskbarVisPlacement::ALL
-                            .iter()
-                            .copied()
-                            .map(|tv| {
-                                (
-                                    tv.label(),
-                                    cfg.taskbar_vis_placement == tv,
-                                    StudioControl::TaskbarVis(tv),
-                                )
-                            })
-                            .collect();
-                    draw_select_card(
-                        &mut y,
-                        30,
-                        "Визуализатор в мини-баре",
-                        "Где отображать спектр внутри мини-плеера на панели задач",
-                        cfg.taskbar_vis_placement.label(),
-                        tv_items,
-                        &mut self.controls,
-                    );
-                    let vm_items: Vec<(&'static str, bool, StudioControl)> = VisualizerMode::ALL
-                        .iter()
-                        .copied()
-                        .map(|vm| {
-                            (
-                                vm.label(),
-                                cfg.visualizer_mode == vm,
-                                StudioControl::Visualizer(vm),
-                            )
-                        })
-                        .collect();
-                    draw_select_card(
-                        &mut y,
-                        31,
-                        "Стиль мини-визуализатора",
-                        "Форма отображения спектра в мини-баре и поп-апе",
-                        cfg.visualizer_mode.label(),
-                        vm_items,
-                        &mut self.controls,
-                    );
-                    let vd_items: Vec<(&'static str, bool, StudioControl)> = VisDirection::ALL
-                        .iter()
-                        .copied()
-                        .map(|vd| {
-                            (
-                                vd.label(),
-                                cfg.vis_direction == vd,
-                                StudioControl::VisDir(vd),
-                            )
-                        })
-                        .collect();
-                    draw_select_card(
-                        &mut y,
-                        32,
-                        "Направление частот",
-                        "Откуда растут низкие и высокие частоты спектра",
-                        cfg.vis_direction.label(),
-                        vd_items,
-                        &mut self.controls,
-                    );
+                    draw_sec(&mut y, "Общие параметры аудио-анализатора");
                     draw_slider_card(
                         &mut y,
                         "Чувствительность к звуку",

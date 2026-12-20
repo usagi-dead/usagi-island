@@ -1091,17 +1091,17 @@ impl ExpandedPlayerRenderer {
                 // Full-Card background visualizer (pixel-perfectly clipped to rounded popup card!)
                 if cfg.popup_vis_placement == PopupVisPlacement::FullCard && media.is_playing {
                     with_rounded_clip(factory, rt, card_rect, card_radius, || {
-                        let vm = if cfg.visualizer_mode == VisualizerMode::Off {
+                        let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                             VisualizerMode::Wave
                         } else {
-                            cfg.visualizer_mode
+                            cfg.popup_vis_mode
                         };
                         draw_visualizer(
                             factory,
                             icons,
                             rt,
                             vm,
-                            cfg.vis_direction,
+                            cfg.popup_vis_dir,
                             bars,
                             D2D_RECT_F {
                                 left: card_rect.left,
@@ -1179,17 +1179,17 @@ impl ExpandedPlayerRenderer {
                             right: draw_art_rect.right - vp,
                             bottom: draw_art_rect.bottom - vp * 0.5,
                         };
-                        let vm = if cfg.visualizer_mode == VisualizerMode::Off {
+                        let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                             VisualizerMode::Bars
                         } else {
-                            cfg.visualizer_mode
+                            cfg.popup_vis_mode
                         };
                         draw_visualizer(
                             factory,
                             icons,
                             rt,
                             vm,
-                            cfg.vis_direction,
+                            cfg.popup_vis_dir,
                             bars,
                             vis_rc,
                             [1.0, 1.0, 1.0],
@@ -1241,10 +1241,10 @@ impl ExpandedPlayerRenderer {
                         && media.is_playing
                     {
                         with_rounded_clip(factory, rt, fluent_card_rc, 14.0, || {
-                            let vm = if cfg.visualizer_mode == VisualizerMode::Off {
+                            let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                                 VisualizerMode::Wave
                             } else {
-                                cfg.visualizer_mode
+                                cfg.popup_vis_mode
                             };
                             let vis_h = cfg.popup_vis_height.clamp(16.0, 120.0);
                             draw_visualizer(
@@ -1252,7 +1252,7 @@ impl ExpandedPlayerRenderer {
                                 icons,
                                 rt,
                                 vm,
-                                cfg.vis_direction,
+                                cfg.popup_vis_dir,
                                 bars,
                                 D2D_RECT_F {
                                     left: fluent_card_rc.left,
@@ -2043,7 +2043,7 @@ impl ExpandedPlayerRenderer {
                         icons,
                         rt,
                         cfg.fs_vis_mode,
-                        cfg.vis_direction,
+                        cfg.popup_vis_dir,
                         bars,
                         D2D_RECT_F {
                             left: 0.0,
@@ -2327,17 +2327,17 @@ impl ExpandedPlayerRenderer {
                         && media.is_playing
                     {
                         with_rounded_clip(factory, rt, sub_rc, 14.0, || {
-                            let vm = if cfg.visualizer_mode == VisualizerMode::Off {
+                            let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                                 VisualizerMode::Wave
                             } else {
-                                cfg.visualizer_mode
+                                cfg.popup_vis_mode
                             };
                             draw_visualizer(
                                 factory,
                                 icons,
                                 rt,
                                 vm,
-                                cfg.vis_direction,
+                                cfg.popup_vis_dir,
                                 bars,
                                 D2D_RECT_F {
                                     left: sub_rc.left,
@@ -2450,17 +2450,17 @@ impl ExpandedPlayerRenderer {
                             cfg.vis_sensitivity,
                         );
                     } else {
-                        let vm = if cfg.visualizer_mode == VisualizerMode::Off {
+                        let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                             VisualizerMode::Mirrored
                         } else {
-                            cfg.visualizer_mode
+                            cfg.popup_vis_mode
                         };
                         draw_visualizer(
                             factory,
                             icons,
                             rt,
                             vm,
-                            cfg.vis_direction,
+                            cfg.popup_vis_dir,
                             bars,
                             D2D_RECT_F {
                                 left: cx - content_w * 0.42,
