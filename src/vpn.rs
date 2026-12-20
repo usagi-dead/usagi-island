@@ -133,6 +133,12 @@ pub fn resolve_vpn_conf(configured: &str) -> Option<PathBuf> {
         dirs.push(PathBuf::from(&local).join("WireGuard").join("Configurations"));
         dirs.push(PathBuf::from(&local).join("AmneziaWG").join("Configurations"));
     }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        dirs.push(PathBuf::from(&profile));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        dirs.push(PathBuf::from(&appdata).join("UsagiIsland"));
+    }
     for d in dirs {
         if let Ok(entries) = fs::read_dir(&d) {
             for e in entries.flatten() {

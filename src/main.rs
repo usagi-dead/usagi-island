@@ -42,12 +42,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE,
-    NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO,
+    NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, QUNS_BUSY,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     GetCursorPos, GetMessageW, GetWindow, GetWindowRect, IsWindowVisible, LoadCursorW, LoadIconW,
+    WM_CHAR,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, GW_HWNDPREV,
     HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
@@ -145,6 +147,12 @@ struct AppState {
 
     menu_visible: bool,
     menu_hover: Option<(f32, f32)>,
+
+    update_notified: bool,
+    restored_vol_apps: std::collections::HashSet<String>,
+    idle_skip_counter: u8,
+    cached_mon_count: usize,
+    last_island_interact: Instant,
 }
 
 thread_local! {
@@ -658,9 +666,7 @@ fn execute_set_player_mode(mode: PlayerMode) {
             if app.player_mode == PlayerMode::Hidden {
                 return WinAction::None;
             }
-            if app.cfg.anim_profile == AnimationProfile::Off
-                || app.player_mode == PlayerMode::Fullscreen
-            {
+            if app.cfg.anim_profile == AnimationProfile::Off {
                 app.player_mode = PlayerMode::Hidden;
                 app.player_renderer.open_spring.snap(0.0);
                 app.player_renderer.closing_to_hidden = false;
@@ -831,6 +837,32 @@ fn add_tray_icon(hwnd: HWND) {
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn show_update_tray_balloon(hwnd: HWND, version: &str) {
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO,
+            ..Default::default()
+        };
+        let title: Vec<u16> = format!("Доступно обновление Usagi Island v{}", version)
+            .encode_utf16()
+            .collect();
+        let tlen = title.len().min(nid.szInfoTitle.len() - 1);
+        nid.szInfoTitle[..tlen].copy_from_slice(&title[..tlen]);
+
+        let body: Vec<u16> = "Откройте настройки (клик по иконке в трее) для установки обновления."
+            .encode_utf16()
+            .collect();
+        let blen = body.len().min(nid.szInfo.len() - 1);
+        nid.szInfo[..blen].copy_from_slice(&body[..blen]);
+
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -1011,6 +1043,46 @@ fn render_tick() {
 
         let dt = app.clock.tick();
         let media = app.media.snapshot();
+
+        // Adaptive FPS throttling to keep live CPU usage ultra-low:
+        // - Active UI (Popup / Fullscreen / Settings / Menu / Hover / Drag): full 60 FPS
+        // - Background Mini-Bar playing: 30 FPS (every 2nd tick) -> 2x lower CPU!
+        // - Idle / Paused with no open windows: ~7 FPS (every 8th tick) -> ~0.0% CPU!
+        let active_ui = app.island_mouse_inside
+            || app.dragging_island
+            || app.last_island_interact.elapsed().as_millis() < 650
+            || app.player_mode != PlayerMode::Hidden
+            || app.studio_visible
+            || app.menu_visible;
+        if !active_ui {
+            app.idle_skip_counter = app.idle_skip_counter.wrapping_add(1);
+            let div = if media.is_playing { 2 } else { 8 };
+            if app.idle_skip_counter % div != 0 {
+                return;
+            }
+        } else {
+            app.idle_skip_counter = 0;
+        }
+
+        // Notify user via Windows tray balloon once when a new update is found
+        if !app.update_notified {
+            if let updater::UpdateStatus::Available { version, .. } = app.updater.status() {
+                app.update_notified = true;
+                show_update_tray_balloon(app.hwnd_island, &version);
+            }
+        }
+
+        // Restore persisted per-app volume once per app after startup
+        if media.has_session
+            && !media.source_display_name.is_empty()
+            && !app.restored_vol_apps.contains(&media.source_display_name)
+        {
+            app.restored_vol_apps
+                .insert(media.source_display_name.clone());
+            if let Some(&saved_v) = app.cfg.saved_app_volumes.get(&media.source_display_name) {
+                app.media.send(MediaCommand::SetVolume(saved_v));
+            }
+        }
         let vis_needed = ((app.cfg.visualizer_mode != config::VisualizerMode::Off
             && (app.cfg.taskbar_vis_placement != config::TaskbarVisPlacement::Off
                 || (app.player_mode == PlayerMode::Popup
@@ -1071,7 +1143,10 @@ fn render_tick() {
             unsafe {
                 let _ = GetWindowRect(app.hwnd_studio, &mut wr);
             }
-            let mon_cnt = enumerate_monitors().len().max(1);
+            if app.cached_mon_count == 0 {
+                app.cached_mon_count = enumerate_monitors().len().max(1);
+            }
+            let mon_cnt = app.cached_mon_count;
             app.studio_renderer.render(
                 app.hwnd_studio,
                 wr,
@@ -1328,6 +1403,7 @@ unsafe extern "system" fn island_wnd_proc(
                     if let Some(app) = borrow.as_mut() {
                         app.island_mouse_inside = false;
                         app.island_hover = HitZone::None;
+                        app.last_island_interact = Instant::now();
                     }
                 }
             });
@@ -1342,7 +1418,7 @@ unsafe extern "system" fn island_wnd_proc(
                     if let Some(app) = borrow.as_mut() {
                         let hit = app.renderer.zones.hit_test(x, y);
                         app.renderer.trigger_press_bounce(hit);
-                        app.dragging_island = true;
+                        app.dragging_island = !app.cfg.lock_free_position;
                         app.drag_moved = false;
                         let _ = GetCursorPos(&mut app.drag_start_cursor);
                         let mut wr = RECT::default();
@@ -1653,12 +1729,21 @@ unsafe extern "system" fn player_wnd_proc(
                         .unwrap_or_else(|| app.player_renderer.zones.seek_ratio_at(x));
                     app.player_scrubbing = false;
                     app.player_scrub_ratio = None;
+                    app.media.set_optimistic_position_ratio(r);
                     app.media.send(MediaCommand::SeekRatio(r));
                     return;
                 }
                 if app.player_vol_dragging {
                     release = true;
                     app.player_vol_dragging = false;
+                    let v = app.player_renderer.zones.volume_ratio_at(x);
+                    let snap = app.media.snapshot();
+                    if !snap.source_display_name.is_empty() {
+                        app.cfg
+                            .saved_app_volumes
+                            .insert(snap.source_display_name, v);
+                        let _ = app.cfg.save();
+                    }
                     return;
                 }
                 let is_fs = app.player_mode == PlayerMode::Fullscreen;
@@ -1747,6 +1832,35 @@ unsafe extern "system" fn studio_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_CHAR => {
+            let ch = wparam.0 as u32;
+            APP.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(app) = b.as_mut() {
+                        if app.studio_renderer.search_focused && app.studio_recording_hk.is_none() {
+                            if ch == 8 {
+                                // Backspace
+                                app.studio_renderer.search_query.pop();
+                                app.studio_renderer.scroll_y = 0.0;
+                            } else if ch == 27 {
+                                // Escape
+                                app.studio_renderer.search_query.clear();
+                                app.studio_renderer.search_focused = false;
+                                app.studio_renderer.scroll_y = 0.0;
+                            } else if ch >= 32 {
+                                if let Some(c) = char::from_u32(ch) {
+                                    if app.studio_renderer.search_query.chars().count() < 32 {
+                                        app.studio_renderer.search_query.push(c);
+                                        app.studio_renderer.scroll_y = 0.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             let is_ptr = APP.with(|cell| {
                 cell.try_borrow()
@@ -1988,6 +2102,20 @@ unsafe extern "system" fn studio_wnd_proc(
                         let _ = app.cfg.save();
                         sync_island = Some(app.hwnd_island);
                     }
+                    StudioControl::SetPosMode(pm) => {
+                        if pm == PositionMode::Free && app.cfg.position_mode != PositionMode::Free {
+                            let (ix, iy, _, _) = compute_island_rect(app.hwnd_island, &app.cfg);
+                            app.cfg.free_x = ix;
+                            app.cfg.free_y = iy;
+                        }
+                        app.cfg.position_mode = pm;
+                        let _ = app.cfg.save();
+                        sync_island = Some(app.hwnd_island);
+                    }
+                    StudioControl::ToggleLockFreePos => {
+                        app.cfg.lock_free_position = !app.cfg.lock_free_position;
+                        let _ = app.cfg.save();
+                    }
                     StudioControl::Anchor(edge) => {
                         app.cfg.anchor = edge;
                         app.cfg.position_mode = PositionMode::Anchor;
@@ -2164,6 +2292,73 @@ unsafe extern "system" fn studio_wnd_proc(
                         }
                     }
                     StudioControl::OpenJson => do_open_json = true,
+                    StudioControl::FocusSearch => {
+                        app.studio_renderer.search_focused = true;
+                        app.studio_renderer.open_select = None;
+                    }
+                    StudioControl::ClearSearch => {
+                        app.studio_renderer.search_query.clear();
+                        app.studio_renderer.search_focused = false;
+                        app.studio_renderer.scroll_y = 0.0;
+                    }
+                    StudioControl::SetProgressBarStyle(s) => {
+                        app.cfg.progress_bar_style = s;
+                        app.cfg.show_progress_bar = s != config::ProgressBarStyle::Off;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetVinylMode(v) => {
+                        app.cfg.vinyl_mode = v;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleMiniVinyl => {
+                        app.cfg.mini_vinyl = !app.cfg.mini_vinyl;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::TogglePopupVinyl => {
+                        app.cfg.popup_vinyl = !app.cfg.popup_vinyl;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetFsCoverStyle(s) => {
+                        app.cfg.fs_cover_style = s;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ExportConfig => {
+                        use std::os::windows::process::CommandExt;
+                        let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'Usagi Island Config (*.json)|*.json'; $d.FileName = 'usagi-island-config.json'; $d.Title = 'Экспорт настроек Usagi Island'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+                        if let Ok(out) = std::process::Command::new("powershell.exe")
+                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+                            .creation_flags(0x08000000)
+                            .output()
+                        {
+                            let dst = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if !dst.is_empty() {
+                                if let Ok(json) = serde_json::to_string_pretty(&app.cfg) {
+                                    let _ = std::fs::write(dst, json);
+                                }
+                            }
+                        }
+                    }
+                    StudioControl::ImportConfig => {
+                        use std::os::windows::process::CommandExt;
+                        let ps_cmd = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Usagi Island Config (*.json)|*.json|All files (*.*)|*.*'; $d.Title = 'Импорт настроек Usagi Island'; if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
+                        if let Ok(out) = std::process::Command::new("powershell.exe")
+                            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+                            .creation_flags(0x08000000)
+                            .output()
+                        {
+                            let src = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            if !src.is_empty() {
+                                if let Ok(text) = std::fs::read_to_string(&src) {
+                                    if let Ok(new_cfg) = serde_json::from_str::<AppConfig>(&text) {
+                                        app.cfg = new_cfg;
+                                        let _ = app.cfg.save();
+                                        sync_island = Some(app.hwnd_island);
+                                        apply_hotkeys(app.hwnd_island, &app.cfg);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     StudioControl::ToggleSelect(id) => {
                         app.studio_renderer.open_select = if app.studio_renderer.open_select == Some(id) {
                             None
@@ -2725,11 +2920,16 @@ fn main() {
                 studio_recording_hk: None,
                 menu_visible: false,
                 menu_hover: None,
+                update_notified: false,
+                restored_vol_apps: std::collections::HashSet::new(),
+                idle_skip_counter: 0,
+                cached_mon_count: 0,
+                last_island_interact: Instant::now(),
             });
         });
 
         let _ = ShowWindow(hwnd_island, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd_island, TIMER_RENDER, 12, None);
+        SetTimer(hwnd_island, TIMER_RENDER, 16, None);
         SetTimer(hwnd_island, TIMER_TOPMOST, 220, None);
         SetTimer(hwnd_island, TIMER_SLOW, 1500, None);
 

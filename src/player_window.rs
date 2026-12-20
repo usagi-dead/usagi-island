@@ -348,6 +348,7 @@ pub struct ExpandedPlayerRenderer {
     source_fmt: IDWriteTextFormat,
     cover_bitmap: Option<ID2D1Bitmap>,
     cover_version: u64,
+    vinyl_bitmap: Option<ID2D1Bitmap>,
     backdrop_bitmap: Option<ID2D1Bitmap>,
     smooth_acc: [f32; 3],
     smooth_sec: [f32; 3],
@@ -465,6 +466,7 @@ impl ExpandedPlayerRenderer {
             source_fmt,
             cover_bitmap: None,
             cover_version: 0,
+            vinyl_bitmap: None,
             backdrop_bitmap: None,
             smooth_acc: [0.85, 0.68, 0.58],
             smooth_sec: [0.14, 0.16, 0.22],
@@ -636,9 +638,7 @@ impl ExpandedPlayerRenderer {
 
     pub fn trigger_open(&mut self) {
         self.closing_to_hidden = false;
-        if self.open_spring.value < 0.05 {
-            self.open_spring.snap(0.0);
-        }
+        self.open_spring.snap(0.0);
         self.open_spring.target = 1.0;
     }
 
@@ -731,7 +731,7 @@ impl ExpandedPlayerRenderer {
             self.cover_bitmap = media
                 .cover_bytes
                 .as_deref()
-                .and_then(|b| self.surface.decode_bitmap(b));
+                .and_then(|b| self.surface.decode_bitmap(b.as_slice()));
         }
 
         let rate = (dt * 6.0).clamp(0.02, 0.35);
@@ -1071,7 +1071,7 @@ impl ExpandedPlayerRenderer {
                     bottom: art_top + art_h,
                 };
                 let art_rect = scale_rect_about_center(art_raw, self.cover_scale.value);
-                let is_vinyl = cfg.style == VisualStyle::VinylCard;
+                let is_vinyl = cfg.popup_vinyl;
                 let art_rad = if is_vinyl { art_h * 0.5 } else { 14.0 };
 
                 let draw_art_rect = if is_vinyl {
@@ -2047,29 +2047,39 @@ impl ExpandedPlayerRenderer {
                     );
                 }
 
+                let is_vinyl_sleeve =
+                    is_fs && cfg.fs_cover_style == crate::config::FsCoverStyle::VinylSleeve;
+                let fs_ease = 1.0 - (1.0 - alpha).powi(3);
+                let fs_scale = if is_fs { 0.90 + 0.10 * fs_ease } else { 1.0 };
+                let fs_glide = if is_fs { (1.0 - fs_ease) * 32.0 } else { 0.0 };
+
                 let content_w = if is_fs {
-                    (card_w * 0.42).clamp(440.0, 620.0)
+                    (card_w * 0.42).clamp(440.0, 620.0) * fs_scale
                 } else {
                     card_w - 36.0
                 };
                 let art_sz = if is_fs {
-                    (cfg.fs_cover_size as f32).clamp(180.0, (card_h * 0.56).max(200.0))
+                    (cfg.fs_cover_size as f32).clamp(180.0, (card_h * 0.56).max(200.0)) * fs_scale
                 } else {
                     216.0
                 };
-                let pair_gap = 72.0f32;
-                let pair_left = card_rect.left + (card_w - (art_sz + pair_gap + content_w)) * 0.5;
+                // Account for the half-protruding vinyl disc width so SplitWide NEVER overlaps the right block!
+                let sleeve_extra = if is_vinyl_sleeve { art_sz * 0.47 } else { 0.0 };
+                let total_art_w = art_sz + sleeve_extra;
+                let pair_gap = 64.0f32 * fs_scale;
+                let pair_left =
+                    card_rect.left + (card_w - (total_art_w + pair_gap + content_w)) * 0.5;
                 let cx = if is_fs && cfg.fs_layout == FullscreenLayout::SplitWide {
-                    pair_left + art_sz + pair_gap + content_w * 0.5
+                    pair_left + total_art_w + pair_gap + content_w * 0.5
                 } else {
                     card_rect.left + card_w * 0.5
                 };
                 let block_h = art_sz + if is_fs { 310.0 } else { 196.0 };
                 let start_y =
-                    (card_rect.top + (card_h - block_h) * 0.5).max(close_r.bottom + 8.0);
+                    (card_rect.top + (card_h - block_h) * 0.5).max(close_r.bottom + 8.0) + fs_glide;
 
                 let art_raw = if is_fs && cfg.fs_layout == FullscreenLayout::SplitWide {
-                    let ay = card_rect.top + (card_h - art_sz) * 0.5;
+                    let ay = card_rect.top + (card_h - art_sz) * 0.5 + fs_glide;
                     D2D_RECT_F {
                         left: pair_left,
                         top: ay,
@@ -2077,17 +2087,24 @@ impl ExpandedPlayerRenderer {
                         bottom: ay + art_sz,
                     }
                 } else {
+                    let c_left = cx - total_art_w * 0.5;
                     D2D_RECT_F {
-                        left: cx - art_sz * 0.5,
+                        left: c_left,
                         top: start_y,
-                        right: cx + art_sz * 0.5,
+                        right: c_left + art_sz,
                         bottom: start_y + art_sz,
                     }
                 };
                 let art_rect = scale_rect_about_center(art_raw, self.cover_scale.value);
-                let is_vinyl = cfg.style == VisualStyle::VinylCard;
+                let is_vinyl = if is_fs {
+                    !is_vinyl_sleeve && cfg.fs_cover_style == crate::config::FsCoverStyle::VinylDisc
+                } else {
+                    cfg.popup_vinyl
+                };
                 let art_rad = if is_vinyl {
                     art_sz * 0.5
+                } else if is_vinyl_sleeve {
+                    14.0
                 } else if is_fs {
                     22.0
                 } else {
@@ -2139,6 +2156,91 @@ impl ExpandedPlayerRenderer {
                             g_rad * 0.68,
                             [0.0, 0.0, 0.0],
                             0.55 * alpha,
+                        );
+                    }
+                }
+
+                // SoundCloud-style Vinyl Sleeve: realistic embedded media/vinyl.png spinning vinyl disc!
+                if is_vinyl_sleeve {
+                    if self.vinyl_bitmap.is_none() {
+                        const VINYL_PNG: &[u8] = include_bytes!("../media/vinyl.png");
+                        self.vinyl_bitmap = self
+                            .surface
+                            .decode_bitmap(VINYL_PNG)
+                            .or_else(|| create_realistic_vinyl_bitmap(rt));
+                    }
+                    let v_rad = (art_rect.bottom - art_rect.top) * 0.47;
+                    let v_cx = art_rect.right;
+                    let v_cy = (art_rect.top + art_rect.bottom) * 0.5;
+                    let v_rect = D2D_RECT_F {
+                        left: v_cx - v_rad,
+                        top: v_cy - v_rad,
+                        right: v_cx + v_rad,
+                        bottom: v_cy + v_rad,
+                    };
+
+                    // Soft drop shadow behind vinyl disc
+                    draw_radial_glow(
+                        rt,
+                        v_cx + 4.0,
+                        v_cy + 12.0,
+                        v_rad * 1.18,
+                        [0.0, 0.0, 0.0],
+                        0.60 * alpha,
+                    );
+
+                    // Realistic GPU-rotated 512x512 vinyl record texture
+                    if let Some(ref vbmp) = self.vinyl_bitmap {
+                        draw_rounded_bitmap(rt, vbmp, v_rect, v_rad, self.vinyl_angle, alpha);
+                    }
+
+                    // Center spinning label with mini cover art
+                    let lbl_r = v_rad * 0.34;
+                    let lbl_rect = D2D_RECT_F {
+                        left: v_cx - lbl_r,
+                        top: v_cy - lbl_r,
+                        right: v_cx + lbl_r,
+                        bottom: v_cy + lbl_r,
+                    };
+                    if let Some(ref bmp) = self.cover_bitmap {
+                        draw_rounded_bitmap(rt, bmp, lbl_rect, lbl_r, self.vinyl_angle, alpha);
+                    } else if let Ok(ab) =
+                        rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.85 * alpha), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: v_cx, y: v_cy },
+                                radiusX: lbl_r,
+                                radiusY: lbl_r,
+                            },
+                            &ab,
+                        );
+                    }
+                    // Subtle dark ring around center label + metallic spindle hole
+                    if let Ok(lr) =
+                        rt.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.45 * alpha), None)
+                    {
+                        rt.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: v_cx, y: v_cy },
+                                radiusX: lbl_r,
+                                radiusY: lbl_r,
+                            },
+                            &lr,
+                            1.4,
+                            None,
+                        );
+                    }
+                    if let Ok(hb) =
+                        rt.CreateSolidColorBrush(&color(0.04, 0.04, 0.05, 0.98 * alpha), None)
+                    {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: v_cx, y: v_cy },
+                                radiusX: 5.5,
+                                radiusY: 5.5,
+                            },
+                            &hb,
                         );
                     }
                 }
@@ -2793,4 +2895,95 @@ impl ExpandedPlayerRenderer {
         self.surface.end_and_present(hwnd);
         false
     }
+}
+
+/// Generates a photo-realistic 512x512 premultiplied BGRA vinyl record texture
+/// (micro-grooves, glossy anisotropic conical highlights, beveled outer edge, run-out groove).
+unsafe fn create_realistic_vinyl_bitmap(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
+) -> Option<ID2D1Bitmap> {
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+    };
+    use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    const SZ: usize = 512;
+    let mut buf = vec![0u8; SZ * SZ * 4];
+    let half = (SZ as f32) * 0.5;
+    let max_r = half - 2.0;
+
+    for y in 0..SZ {
+        for x in 0..SZ {
+            let dx = x as f32 + 0.5 - half;
+            let dy = y as f32 + 0.5 - half;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let nr = dist / max_r;
+            if nr > 1.01 {
+                continue;
+            }
+            // Anti-aliased outer edge
+            let alpha = ((1.0 - nr) * max_r).clamp(0.0, 1.0);
+            let angle = dy.atan2(dx);
+
+            // Base deep glossy vinyl black
+            let mut v = 0.048f32;
+
+            // Dense concentric micro-grooves in the playable band (0.37 .. 0.96)
+            if nr > 0.37 && nr < 0.96 {
+                let g1 = (dist * 2.35).sin() * 0.5 + 0.5;
+                let g2 = (dist * 5.7).sin() * 0.5 + 0.5;
+                let band_gap = if (nr - 0.56).abs() < 0.008 || (nr - 0.76).abs() < 0.007 {
+                    0.35
+                } else {
+                    1.0
+                };
+                v += (g1 * 0.022 + g2 * 0.011) * band_gap;
+
+                // Realistic anisotropic conical light sheen (two opposite glossy cones)
+                let cone1 = (angle - 0.72).cos().abs().powf(9.0);
+                let cone2 = (angle - 0.72 + 0.28).cos().abs().powf(24.0);
+                let groove_mod = 0.55 + 0.45 * g1;
+                v += (cone1 * 0.16 + cone2 * 0.10) * groove_mod * band_gap;
+            } else if nr >= 0.96 {
+                // Glossy beveled outer rim
+                let rim = ((nr - 0.96) / 0.04).clamp(0.0, 1.0);
+                let bevel = (1.0 - (rim - 0.45).abs() * 2.2).clamp(0.0, 1.0);
+                v += bevel * 0.11;
+            } else {
+                // Inner dead-wax run-out groove near label
+                let runout = (dist * 1.4).sin() * 0.5 + 0.5;
+                v += runout * 0.012;
+            }
+
+            let r = (v * 0.96).clamp(0.0, 1.0);
+            let g = (v * 0.98).clamp(0.0, 1.0);
+            let b = (v * 1.04).clamp(0.0, 1.0);
+
+            let idx = (y * SZ + x) * 4;
+            buf[idx] = (b * alpha * 255.0) as u8;
+            buf[idx + 1] = (g * alpha * 255.0) as u8;
+            buf[idx + 2] = (r * alpha * 255.0) as u8;
+            buf[idx + 3] = (alpha * 255.0) as u8;
+        }
+    }
+
+    let props = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    rt.CreateBitmap(
+        D2D_SIZE_U {
+            width: SZ as u32,
+            height: SZ as u32,
+        },
+        Some(buf.as_ptr() as *const _),
+        (SZ * 4) as u32,
+        &props,
+    )
+    .ok()
 }

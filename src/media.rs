@@ -68,7 +68,7 @@ pub struct MediaState {
     /// 0 = None, 1 = List, 2 = Track
     pub repeat_mode: u8,
     pub sample_instant: Option<Instant>,
-    pub cover_bytes: Option<Vec<u8>>,
+    pub cover_bytes: Option<Arc<Vec<u8>>>,
     pub cover_version: u64,
     pub accent_rgb: [f32; 3],
     pub secondary_rgb: [f32; 3],
@@ -163,6 +163,17 @@ impl MediaController {
 
     pub fn send(&self, cmd: MediaCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Immediately updates the local timeline state on seek release so there is
+    /// zero snap-back while SMTC/UIA confirms the new position.
+    pub fn set_optimistic_position_ratio(&self, ratio: f64) {
+        if let Ok(mut st) = self.state.lock() {
+            if st.duration_secs > 0.5 {
+                st.position_secs = (ratio.clamp(0.0, 1.0) * st.duration_secs).clamp(0.0, st.duration_secs);
+                st.sample_instant = Some(Instant::now());
+            }
+        }
     }
 
     pub fn snapshot(&self) -> MediaState {
@@ -519,7 +530,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 .map(|t| t.elapsed() < Duration::from_millis(1500))
                 .unwrap_or(false);
             let app_vol = if !vol_locked
-                && (source_changed || last_vol_poll.elapsed() >= Duration::from_millis(2000))
+                && (source_changed || last_vol_poll.elapsed() >= Duration::from_millis(5000))
             {
                 last_vol_app = app_id.clone();
                 last_vol_poll = Instant::now();
@@ -579,16 +590,17 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
 
             let live_modes: Option<(bool, u8)> = None;
             let _ = &mut last_modes_poll;
-            let mut got_uia_timeline = false;
-            if dur_secs < 0.5
+            let cur_known_dur = state.lock().map(|g| g.duration_secs).unwrap_or(0.0);
+            let need_uia = dur_secs < 0.5
                 && kind != DesktopPlayerKind::Other
-                && (source_changed || last_uia_poll.elapsed() >= Duration::from_millis(800))
-            {
+                && (source_changed
+                    || (cur_known_dur < 0.5 && last_uia_poll.elapsed() >= Duration::from_millis(1200))
+                    || last_uia_poll.elapsed() >= Duration::from_millis(6000));
+            if need_uia {
                 last_uia_poll = Instant::now();
                 if let Some((u_pos, u_dur)) = query_desktop_timeline(kind) {
                     pos_secs = u_pos;
                     dur_secs = u_dur;
-                    got_uia_timeline = true;
                 }
             }
 
@@ -613,11 +625,11 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             let track_changed = track_key != last_track_key;
             let mut new_cover: Option<(Option<Vec<u8>>, [f32; 3], [f32; 3])> = None;
 
-            // SoundCloud & browsers often update SMTC Title/Artist 300-1500ms BEFORE updating Thumbnail.
-            // Re-check the SMTC thumbnail for 5 seconds after a track change so we never stay stuck on the old cover!
+            // SoundCloud & browsers often update SMTC Title/Artist 300-2500ms BEFORE updating Thumbnail.
+            // Re-check the SMTC thumbnail for 12 seconds after a track change so we never stay stuck on the old cover!
             let should_recheck_thumb = !track_changed
-                && last_track_change.elapsed() < Duration::from_secs(5)
-                && last_cover_recheck.elapsed() >= Duration::from_millis(600);
+                && last_track_change.elapsed() < Duration::from_secs(12)
+                && last_cover_recheck.elapsed() >= Duration::from_millis(500);
 
             if track_changed {
                 last_track_key = track_key.clone();
@@ -625,59 +637,80 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 last_cover_recheck = Instant::now();
                 let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
                 let is_same_stale = bytes.is_some() && bytes == last_smtc_cover;
+                let mut fresh_bytes = if is_same_stale { None } else { bytes.clone() };
                 if !is_same_stale {
                     last_smtc_cover = bytes.clone();
                 }
                 cover_ver = cover_ver.wrapping_add(1);
 
-                // Upgrade low-res SMTC thumbnails with verified 600x600 / 1000x1000 HD covers
-                // (hd_cover verifies title + artist match so SoundCloud remixes never get wrong covers!)
+                // Fetch SoundCloud 500x500 / Yandex Music HD cover in background
                 if !title.trim().is_empty() {
                     static HD_CACHE: std::sync::OnceLock<
                         Arc<Mutex<std::collections::HashMap<String, Option<Vec<u8>>>>>,
                     > = std::sync::OnceLock::new();
                     let hd_cache = HD_CACHE
                         .get_or_init(|| Arc::new(Mutex::new(std::collections::HashMap::new())));
-                    let st_ref = Arc::clone(&state);
-                    let t_clone = title.clone();
-                    let a_clone = artist.clone();
-                    crate::hd_cover::spawn_hd_cover_fetch(
-                        track_key.clone(),
-                        title.clone(),
-                        artist.clone(),
-                        Arc::clone(hd_cache),
-                        move |_k, hd_bytes| {
-                            let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
-                                .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
-                            if let Ok(mut g) = st_ref.lock() {
-                                if g.title == t_clone && g.artist == a_clone {
-                                    g.cover_bytes = Some(hd_bytes);
-                                    g.cover_version = g.cover_version.wrapping_add(1);
-                                    g.accent_rgb = acc_hd;
-                                    g.secondary_rgb = sec_hd;
+
+                    // Instant RAM cache hit: apply HD cover immediately before state.lock()!
+                    let cached_hd = hd_cache
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&track_key).and_then(|v| v.clone()));
+
+                    if let Some(hd_bytes) = cached_hd {
+                        fresh_bytes = Some(hd_bytes);
+                    } else {
+                        let st_ref = Arc::clone(&state);
+                        let t_clone = title.clone();
+                        let a_clone = artist.clone();
+                        crate::hd_cover::spawn_hd_cover_fetch(
+                            track_key.clone(),
+                            friendly_app_name(&app_id),
+                            title.clone(),
+                            artist.clone(),
+                            fresh_bytes.is_some(),
+                            Arc::clone(hd_cache),
+                            move |_k, hd_bytes| {
+                                let (acc_hd, sec_hd) = extract_cover_palette(&hd_bytes)
+                                    .unwrap_or(([0.42, 0.74, 1.0], [0.16, 0.22, 0.34]));
+                                if let Ok(mut g) = st_ref.lock() {
+                                    if g.title == t_clone && g.artist == a_clone {
+                                        g.cover_bytes = Some(Arc::new(hd_bytes));
+                                        g.cover_version = g.cover_version.wrapping_add(1);
+                                        g.accent_rgb = acc_hd;
+                                        g.secondary_rgb = sec_hd;
+                                    }
                                 }
-                            }
-                        },
-                    );
+                            },
+                        );
+                    }
                 }
-                let (acc, sec) = bytes
+                let (acc, sec) = fresh_bytes
                     .as_deref()
                     .and_then(extract_cover_palette)
                     .unwrap_or(last_palette);
                 last_palette = (acc, sec);
-                new_cover = Some((bytes, acc, sec));
+                new_cover = Some((fresh_bytes, acc, sec));
             } else if should_recheck_thumb {
                 last_cover_recheck = Instant::now();
-                let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
-                if bytes.is_some() && bytes != last_smtc_cover {
-                    last_smtc_cover = bytes.clone();
-                    cover_ver = cover_ver.wrapping_add(1);
-                    let (acc, sec) = bytes
-                        .as_deref()
-                        .and_then(extract_cover_palette)
-                        .unwrap_or(last_palette);
-                    last_palette = (acc, sec);
-                    new_cover = Some((bytes, acc, sec));
+                // Do not overwrite an already-loaded HD cover (>12KB) with a blurry SMTC thumbnail
+                let already_has_hd = state
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.cover_bytes.as_ref().map(|b| b.len() > 12_000))
+                    .unwrap_or(false);
+                if !already_has_hd {
+                    let bytes = thumb.as_ref().and_then(read_thumbnail_bytes);
+                    if bytes.is_some() && bytes != last_smtc_cover {
+                        last_smtc_cover = bytes.clone();
+                        cover_ver = cover_ver.wrapping_add(1);
+                        let (acc, sec) = bytes
+                            .as_deref()
+                            .and_then(extract_cover_palette)
+                            .unwrap_or(last_palette);
+                        last_palette = (acc, sec);
+                        new_cover = Some((bytes, acc, sec));
+                    }
                 }
             }
 
@@ -735,7 +768,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                         && last_play_toggle.elapsed() >= Duration::from_millis(1500)
                     {
                         let drift = (pos_secs - guard.live_position_secs()).abs();
-                        if got_uia_timeline || drift > 1.8 || guard.sample_instant.is_none() {
+                        if drift > 2.2 || guard.sample_instant.is_none() {
                             guard.position_secs = pos_secs;
                             guard.sample_instant = Some(Instant::now());
                         }
@@ -748,7 +781,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
                 }
 
                 if let Some((cov, acc, sec)) = new_cover {
-                    guard.cover_bytes = cov;
+                    guard.cover_bytes = cov.map(Arc::new);
                     guard.cover_version = cover_ver;
                     guard.accent_rgb = acc;
                     guard.secondary_rgb = sec;

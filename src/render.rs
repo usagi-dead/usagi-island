@@ -1020,7 +1020,7 @@ impl IslandRenderer {
             self.cover_bitmap = media
                 .cover_bytes
                 .as_deref()
-                .and_then(|b| self.surface.decode_bitmap(b));
+                .and_then(|b| self.surface.decode_bitmap(b.as_slice()));
         }
 
         // Detect track change -> trigger macOS Dynamic Island bounce & vertical text glide!
@@ -1496,7 +1496,7 @@ impl IslandRenderer {
                 } else {
                     scale_rect_about_center(art_rect_raw, 0.93)
                 };
-                let is_vinyl = cfg.style == VisualStyle::VinylCard;
+                let is_vinyl = cfg.mini_vinyl;
                 let art_rad = if is_vinyl {
                     art_base * 0.5
                 } else {
@@ -1901,67 +1901,112 @@ impl IslandRenderer {
                     );
                 }
 
-                // 5. Optional Sleek Bottom Progress Line
-                if cfg.show_progress_bar && media.duration_secs > 0.5 && mw > 80.0 {
+                // 5. Optional Sleek Progress Bar (BottomLine, TopLine, BackgroundFill, Off)
+                let pb_style = if !cfg.show_progress_bar {
+                    crate::config::ProgressBarStyle::Off
+                } else {
+                    cfg.progress_bar_style
+                };
+                if pb_style != crate::config::ProgressBarStyle::Off
+                    && media.duration_secs > 0.5
+                    && mw > 80.0
+                {
                     let ratio = media.progress_ratio();
-                    let inset = radius.max(10.0);
-                    let bl = mr.left + inset;
-                    let br = (mr.right - inset).max(bl + 10.0);
-                    let by = mr.bottom - 2.2;
-                    if let Ok(trk) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None) {
-                        rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: bl,
-                                    top: by,
-                                    right: br,
-                                    bottom: by + 1.8,
-                                },
-                                radiusX: 1.0,
-                                radiusY: 1.0,
-                            },
-                            &trk,
-                        );
-                    }
-                    let fr = bl + (br - bl) * ratio;
-                    if fr > bl + 1.0 {
-                        if cfg.progress_glow {
-                            if let Ok(gb) = rt.CreateSolidColorBrush(
-                                &color(acc[0], acc[1], acc[2], 0.32),
-                                None,
-                            ) {
+                    match pb_style {
+                        crate::config::ProgressBarStyle::BottomLine
+                        | crate::config::ProgressBarStyle::TopLine => {
+                            let inset = radius.max(10.0);
+                            let bl = mr.left + inset;
+                            let br = (mr.right - inset).max(bl + 10.0);
+                            let by = if pb_style == crate::config::ProgressBarStyle::TopLine {
+                                mr.top + 0.6
+                            } else {
+                                mr.bottom - 2.2
+                            };
+                            if let Ok(trk) =
+                                rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None)
+                            {
                                 rt.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: D2D_RECT_F {
-                                            left: bl - 1.0,
-                                            top: by - 2.0,
-                                            right: fr + 1.0,
-                                            bottom: by + 3.8,
+                                            left: bl,
+                                            top: by,
+                                            right: br,
+                                            bottom: by + 1.8,
                                         },
-                                        radiusX: 3.0,
-                                        radiusY: 3.0,
+                                        radiusX: 1.0,
+                                        radiusY: 1.0,
                                     },
-                                    &gb,
+                                    &trk,
                                 );
                             }
+                            let fr = bl + (br - bl) * ratio;
+                            if fr > bl + 1.0 {
+                                if cfg.progress_glow {
+                                    if let Ok(gb) = rt.CreateSolidColorBrush(
+                                        &color(acc[0], acc[1], acc[2], 0.32),
+                                        None,
+                                    ) {
+                                        rt.FillRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: bl - 1.0,
+                                                    top: by - 2.0,
+                                                    right: fr + 1.0,
+                                                    bottom: by + 3.8,
+                                                },
+                                                radiusX: 3.0,
+                                                radiusY: 3.0,
+                                            },
+                                            &gb,
+                                        );
+                                    }
+                                }
+                                if let Ok(fl) = rt.CreateSolidColorBrush(
+                                    &color(acc[0], acc[1], acc[2], 0.95),
+                                    None,
+                                ) {
+                                    rt.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: bl,
+                                                top: by,
+                                                right: fr,
+                                                bottom: by + 1.8,
+                                            },
+                                            radiusX: 1.0,
+                                            radiusY: 1.0,
+                                        },
+                                        &fl,
+                                    );
+                                }
+                            }
                         }
-                        if let Ok(fl) =
-                            rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.95), None)
-                        {
-                            rt.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F {
-                                        left: bl,
-                                        top: by,
-                                        right: fr,
-                                        bottom: by + 1.8,
-                                    },
-                                    radiusX: 1.0,
-                                    radiusY: 1.0,
-                                },
-                                &fl,
-                            );
+                        crate::config::ProgressBarStyle::BackgroundFill => {
+                            let fill_w = (mr.right - mr.left) * ratio;
+                            if fill_w > 2.0 {
+                                let fill_alpha = if cfg.progress_glow { 0.22 } else { 0.14 };
+                                if let Ok(fl) = rt.CreateSolidColorBrush(
+                                    &color(acc[0], acc[1], acc[2], fill_alpha),
+                                    None,
+                                ) {
+                                    rt.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: mr.left,
+                                                top: mr.top,
+                                                right: mr.left + fill_w,
+                                                bottom: mr.bottom,
+                                            },
+                                            radiusX: radius,
+                                            radiusY: radius,
+                                        },
+                                        &fl,
+                                    );
+                                }
+                            }
                         }
+                        crate::config::ProgressBarStyle::Off => {}
                     }
                 }
             }

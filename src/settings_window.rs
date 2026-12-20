@@ -11,9 +11,10 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsVisPlacement, FullscreenLayout,
-    PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement, PositionMode,
-    TaskbarVisPlacement, VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
+    AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsCoverStyle, FsVisPlacement,
+    FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement, PositionMode,
+    ProgressBarStyle, TaskbarVisPlacement, VinylMode, VisDirection, VisualStyle, VisualizerMode,
+    VpnBadgeStyle, VpnSplitMode,
 };
 use crate::render::{color, rect_contains, LayeredSurface};
 use crate::updater::UpdateStatus;
@@ -73,6 +74,7 @@ pub enum StudioControl {
     VisDir(VisDirection),
     AnimProfile(AnimationProfile),
     FsLayout(FullscreenLayout),
+    SetFsCoverStyle(FsCoverStyle),
     FsVisMode(VisualizerMode),
     FsVis(FsVisPlacement),
     Slider(SliderId, D2D_RECT_F),
@@ -80,6 +82,10 @@ pub enum StudioControl {
     ToggleShowBorder,
     ToggleHoverControls,
     ToggleProgress,
+    SetProgressBarStyle(ProgressBarStyle),
+    SetVinylMode(VinylMode),
+    ToggleMiniVinyl,
+    TogglePopupVinyl,
     ToggleProgressGlow,
     TogglePopupBlur,
     TogglePopupBorder,
@@ -96,6 +102,7 @@ pub enum StudioControl {
     ToggleMarquee,
     ToggleHoverExpand,
     ToggleForceTopmost,
+    ToggleLockFreePos,
     ToggleVpn,
     ToggleVpnGreenBg,
     SetVpnSplitMode(VpnSplitMode),
@@ -107,6 +114,10 @@ pub enum StudioControl {
     RecordHotkey(HotkeySlot),
     CheckOrInstallUpdate,
     OpenJson,
+    ExportConfig,
+    ImportConfig,
+    FocusSearch,
+    ClearSearch,
     ToggleSelect(usize),
     ResetTab(usize),
     ResetSlider(SliderId),
@@ -129,6 +140,13 @@ pub struct SettingsStudioRenderer {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub controls: Vec<(D2D_RECT_F, StudioControl)>,
+    pub search_query: String,
+    pub search_focused: bool,
+    pub toggle_anims: std::collections::HashMap<String, f32>,
+    pub dropdown_anim: f32,
+    pub last_open_select: Option<usize>,
+    pub tab_anim: f32,
+    pub last_tab: usize,
 }
 
 impl SettingsStudioRenderer {
@@ -222,6 +240,13 @@ impl SettingsStudioRenderer {
             scroll_y: 0.0,
             max_scroll: 0.0,
             controls: Vec::new(),
+            search_query: String::new(),
+            search_focused: false,
+            toggle_anims: std::collections::HashMap::new(),
+            dropdown_anim: 0.0,
+            last_open_select: None,
+            tab_anim: 1.0,
+            last_tab: 0,
         })
     }
 
@@ -253,6 +278,23 @@ impl SettingsStudioRenderer {
             return;
         }
         self.controls.clear();
+
+        // Smooth WinUI 3 animations for tab switching & Select dropdowns
+        if self.active_tab != self.last_tab {
+            self.last_tab = self.active_tab;
+            self.tab_anim = 0.0;
+        }
+        self.tab_anim = (self.tab_anim + 0.14).min(1.0);
+        let tab_ease = 1.0 - (1.0 - self.tab_anim).powi(3);
+
+        if self.open_select != self.last_open_select {
+            self.last_open_select = self.open_select;
+            self.dropdown_anim = 0.0;
+        }
+        if self.open_select.is_some() {
+            self.dropdown_anim = (self.dropdown_anim + 0.18).min(1.0);
+        }
+        let dd_ease = 1.0 - (1.0 - self.dropdown_anim).powi(3);
 
         let is_hov = |rc: D2D_RECT_F| -> bool {
             cursor
@@ -356,6 +398,133 @@ impl SettingsStudioRenderer {
                 );
             }
 
+            // Sidebar Search Box (WinUI 3 style)
+            let search_rc = D2D_RECT_F {
+                left: 12.0,
+                top: 62.0,
+                right: side_w - 12.0,
+                bottom: 92.0,
+            };
+            let sh_hov = is_hov(search_rc);
+            if let Ok(sbg) = rt.CreateSolidColorBrush(
+                &if self.search_focused {
+                    color(0.16, 0.16, 0.18, 1.0)
+                } else if sh_hov {
+                    color(1.0, 1.0, 1.0, 0.075)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.045)
+                },
+                None,
+            ) {
+                rt.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: search_rc,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &sbg,
+                );
+            }
+            if let Ok(sbr) = rt.CreateSolidColorBrush(
+                &if self.search_focused {
+                    color(acc[0], acc[1], acc[2], 0.85)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.09)
+                },
+                None,
+            ) {
+                rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: search_rc,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &sbr,
+                    1.0,
+                    None,
+                );
+            }
+            // Vector magnifying glass icon
+            if let Ok(icb) = rt.CreateSolidColorBrush(&color(0.65, 0.68, 0.74, 0.90), None) {
+                let gx = search_rc.left + 13.0;
+                let gy = (search_rc.top + search_rc.bottom) * 0.5 - 1.0;
+                rt.DrawEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: gx, y: gy },
+                        radiusX: 4.5,
+                        radiusY: 4.5,
+                    },
+                    &icb,
+                    1.2,
+                    None,
+                );
+                rt.DrawLine(
+                    D2D_POINT_2F { x: gx + 3.2, y: gy + 3.2 },
+                    D2D_POINT_2F { x: gx + 6.5, y: gy + 6.5 },
+                    &icb,
+                    1.3,
+                    None,
+                );
+            }
+            let stext = if self.search_query.is_empty() {
+                "Поиск настроек...".to_string()
+            } else if self.search_focused {
+                format!("{}|", self.search_query)
+            } else {
+                self.search_query.clone()
+            };
+            if let Ok(stb) = rt.CreateSolidColorBrush(
+                &if self.search_query.is_empty() {
+                    color(0.55, 0.58, 0.65, 0.80)
+                } else {
+                    color(0.95, 0.96, 0.98, 0.96)
+                },
+                None,
+            ) {
+                let sw: Vec<u16> = stext.encode_utf16().collect();
+                rt.DrawText(
+                    &sw,
+                    &self.sub_fmt,
+                    &D2D_RECT_F {
+                        left: search_rc.left + 26.0,
+                        top: search_rc.top + 6.5,
+                        right: search_rc.right - 22.0,
+                        bottom: search_rc.bottom - 4.0,
+                    },
+                    &stb,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+            self.controls.push((search_rc, StudioControl::FocusSearch));
+            if !self.search_query.is_empty() {
+                let clr_rc = D2D_RECT_F {
+                    left: search_rc.right - 22.0,
+                    top: search_rc.top + 4.0,
+                    right: search_rc.right - 4.0,
+                    bottom: search_rc.bottom - 4.0,
+                };
+                if let Ok(cb) = rt.CreateSolidColorBrush(&color(0.75, 0.78, 0.84, 0.90), None) {
+                    let cx = (clr_rc.left + clr_rc.right) * 0.5;
+                    let cy = (clr_rc.top + clr_rc.bottom) * 0.5;
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: cx - 3.5, y: cy - 3.5 },
+                        D2D_POINT_2F { x: cx + 3.5, y: cy + 3.5 },
+                        &cb,
+                        1.2,
+                        None,
+                    );
+                    rt.DrawLine(
+                        D2D_POINT_2F { x: cx + 3.5, y: cy - 3.5 },
+                        D2D_POINT_2F { x: cx - 3.5, y: cy + 3.5 },
+                        &cb,
+                        1.2,
+                        None,
+                    );
+                }
+                self.controls.push((clr_rc, StudioControl::ClearSearch));
+            }
+
             // 7 clean RustyFiles tabs
             let tabs = [
                 "Мини-плеер",
@@ -367,7 +536,7 @@ impl SettingsStudioRenderer {
                 "Система и Экран",
             ];
             for (idx, t_name) in tabs.iter().enumerate() {
-                let ty = 68.0 + idx as f32 * 38.0;
+                let ty = 104.0 + idx as f32 * 38.0;
                 let trc = D2D_RECT_F {
                     left: 10.0,
                     top: ty,
@@ -440,12 +609,12 @@ impl SettingsStudioRenderer {
                 self.controls.push((trc, StudioControl::Tab(idx)));
             }
 
-            // Bottom sidebar buttons: Updates + Open config.json
+            // Bottom sidebar buttons: Updates + Export/Import + Open config.json
             let upd_rc = D2D_RECT_F {
                 left: 12.0,
-                top: dip_h - 86.0,
+                top: dip_h - 122.0,
                 right: side_w - 12.0,
-                bottom: dip_h - 54.0,
+                bottom: dip_h - 90.0,
             };
             let (upd_label, upd_accent) = match update_state {
                 UpdateStatus::Idle => ("Проверить обновления".to_string(), false),
@@ -560,6 +729,67 @@ impl SettingsStudioRenderer {
             }
             self.controls.push((json_rc, StudioControl::OpenJson));
 
+            // Compact Export / Import Settings buttons right above config.json
+            let half_w = (side_w - 28.0) * 0.5;
+            let exp_rc = D2D_RECT_F {
+                left: 12.0,
+                top: json_rc.top - 36.0,
+                right: 12.0 + half_w - 3.0,
+                bottom: json_rc.top - 6.0,
+            };
+            let imp_rc = D2D_RECT_F {
+                left: 12.0 + half_w + 3.0,
+                top: json_rc.top - 36.0,
+                right: side_w - 12.0,
+                bottom: json_rc.top - 6.0,
+            };
+            for (rc, lbl, ctrl) in [
+                (exp_rc, "Экспорт", StudioControl::ExportConfig),
+                (imp_rc, "Импорт", StudioControl::ImportConfig),
+            ] {
+                if let Ok(eb) = rt.CreateSolidColorBrush(
+                    &if is_hov(rc) {
+                        color(1.0, 1.0, 1.0, 0.09)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.04)
+                    },
+                    None,
+                ) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rc,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        },
+                        &eb,
+                    );
+                }
+                if let Ok(ebr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None) {
+                    rt.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rc,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        },
+                        &ebr,
+                        1.0,
+                        None,
+                    );
+                }
+                if let Ok(efg) = rt.CreateSolidColorBrush(&color(0.84, 0.87, 0.93, 0.90), None) {
+                    let ew: Vec<u16> = lbl.encode_utf16().collect();
+                    rt.DrawText(
+                        &ew,
+                        &self.chip_fmt,
+                        &rc,
+                        &efg,
+                        Default::default(),
+                        Default::default(),
+                    );
+                }
+                self.controls.push((rc, ctrl));
+            }
+
             // Close button (top-right)
             let close_rc = D2D_RECT_F {
                 left: dip_w - 44.0,
@@ -640,23 +870,23 @@ impl SettingsStudioRenderer {
             rt.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
             let scroll = self.scroll_y.clamp(0.0, self.max_scroll.max(0.0));
-            let start_y = view_top + 4.0 - scroll;
+            let start_y = view_top + 4.0 - scroll + (1.0 - tab_ease) * 14.0;
             let mut y = start_y;
 
             let card_bg_b = rt
-                .CreateSolidColorBrush(&color(0.145, 0.145, 0.157, 0.99), None)
+                .CreateSolidColorBrush(&color(0.145, 0.145, 0.157, 0.99 * tab_ease), None)
                 .ok();
             let card_hov_b = rt
-                .CreateSolidColorBrush(&color(0.172, 0.172, 0.188, 0.99), None)
+                .CreateSolidColorBrush(&color(0.172, 0.172, 0.188, 0.99 * tab_ease), None)
                 .ok();
             let card_br_b = rt
-                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07), None)
+                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07 * tab_ease), None)
                 .ok();
             let title_b = rt
-                .CreateSolidColorBrush(&color(0.95, 0.96, 0.98, 0.96), None)
+                .CreateSolidColorBrush(&color(0.95, 0.96, 0.98, 0.96 * tab_ease), None)
                 .ok();
             let desc_b = rt
-                .CreateSolidColorBrush(&color(0.64, 0.67, 0.73, 0.88), None)
+                .CreateSolidColorBrush(&color(0.64, 0.67, 0.73, 0.88 * tab_ease), None)
                 .ok();
             let val_b = rt
                 .CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None)
@@ -705,12 +935,36 @@ impl SettingsStudioRenderer {
                 16.0
             };
 
-            let draw_toggle_card = |y_pos: &mut f32,
-                                    title: &str,
-                                    desc: &str,
-                                    active: bool,
-                                    ctrl: StudioControl,
-                                    ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+            let q_low = self.search_query.trim().to_lowercase();
+            let searching = !q_low.is_empty();
+            let matches_search = |title: &str, desc: &str| -> bool {
+                if !searching {
+                    return true;
+                }
+                title.to_lowercase().contains(&q_low) || desc.to_lowercase().contains(&q_low)
+            };
+
+            let mut draw_toggle_card = |y_pos: &mut f32,
+                                        title: &str,
+                                        desc: &str,
+                                        active: bool,
+                                        ctrl: StudioControl,
+                                        ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+                if !matches_search(title, desc) {
+                    return;
+                }
+                let target_t = if active { 1.0f32 } else { 0.0f32 };
+                let anim_t = {
+                    let entry = self
+                        .toggle_anims
+                        .entry(title.to_string())
+                        .or_insert(target_t);
+                    *entry += (target_t - *entry) * 0.28;
+                    if (*entry - target_t).abs() < 0.01 {
+                        *entry = target_t;
+                    }
+                    *entry
+                };
                 let text_w = (pw - 16.0 - 16.0 - 40.0 - 52.0).max(80.0);
                 let desc_h = measure_desc_h(desc, text_w);
                 let h = (33.0 + desc_h + 13.0).max(60.0);
@@ -808,40 +1062,40 @@ impl SettingsStudioRenderer {
                             Default::default(),
                         );
                     }
-                    if active {
-                        if let Some(ref on_b) = fil_b {
-                            rt.FillRoundedRectangle(&sw_rc, on_b);
+                    // Animated WinUI 3 ToggleSwitch (smooth track fill + sliding knob)
+                    if anim_t > 0.01 {
+                        if let Ok(on_b) = rt.CreateSolidColorBrush(
+                            &color(acc[0], acc[1], acc[2], anim_t * 0.96),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(&sw_rc, &on_b);
                         }
-                        if let Ok(kn) =
-                            rt.CreateSolidColorBrush(&color(0.08, 0.08, 0.10, 0.96), None)
-                        {
-                            rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: sw_r - 10.0, y: cy },
-                                    radiusX: 6.0,
-                                    radiusY: 6.0,
-                                },
-                                &kn,
-                            );
-                        }
-                    } else {
-                        if let Ok(off_br) =
-                            rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.48), None)
-                        {
+                    }
+                    if anim_t < 0.99 {
+                        if let Ok(off_br) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, (1.0 - anim_t) * 0.48),
+                            None,
+                        ) {
                             rt.DrawRoundedRectangle(&sw_rc, &off_br, 1.2, None);
                         }
-                        if let Ok(kn) =
-                            rt.CreateSolidColorBrush(&color(0.78, 0.80, 0.86, 0.92), None)
-                        {
-                            rt.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: sw_l + 10.0, y: cy },
-                                    radiusX: 5.5,
-                                    radiusY: 5.5,
-                                },
-                                &kn,
-                            );
-                        }
+                    }
+                    let kx = (sw_l + 10.0) + ((sw_r - 10.0) - (sw_l + 10.0)) * anim_t;
+                    let kr = 5.5 + 0.5 * anim_t;
+                    let kc = color(
+                        0.78 + (0.08 - 0.78) * anim_t,
+                        0.80 + (0.08 - 0.80) * anim_t,
+                        0.86 + (0.10 - 0.86) * anim_t,
+                        0.92 + 0.04 * anim_t,
+                    );
+                    if let Ok(kn) = rt.CreateSolidColorBrush(&kc, None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: kx, y: cy },
+                                radiusX: kr,
+                                radiusY: kr,
+                            },
+                            &kn,
+                        );
                     }
                     ctrls.push((rc, ctrl));
                 }
@@ -1034,6 +1288,9 @@ impl SettingsStudioRenderer {
                                         current: &str,
                                         items: Vec<(&'static str, bool, StudioControl)>,
                                         ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
+                if !matches_search(title, desc) {
+                    return;
+                }
                 let text_w = (pw - 16.0 - 14.0 - 214.0 - 12.0).max(80.0);
                 let desc_h = measure_desc_h(desc, text_w);
                 let h = (33.0 + desc_h + 13.0).max(60.0);
@@ -1160,19 +1417,23 @@ impl SettingsStudioRenderer {
                             Default::default(),
                             Default::default(),
                         );
-                        let chev: Vec<u16> = "⌄".encode_utf16().collect();
-                        rt.DrawText(
-                            &chev,
-                            &self.val_fmt,
-                            &D2D_RECT_F {
-                                left: combo_rc.right - 22.0,
-                                top: cy - 11.0,
-                                right: combo_rc.right - 8.0,
-                                bottom: cy + 8.0,
-                            },
+                        // Crisp WinUI 3 vector chevron (rotates up when open)
+                        let cx = combo_rc.right - 14.0;
+                        let is_open = open_sel == Some(id);
+                        let dy = if is_open { -2.2 } else { 2.2 };
+                        rt.DrawLine(
+                            D2D_POINT_2F { x: cx - 4.0, y: cy - dy },
+                            D2D_POINT_2F { x: cx, y: cy + dy },
                             tb,
-                            Default::default(),
-                            Default::default(),
+                            1.35,
+                            None,
+                        );
+                        rt.DrawLine(
+                            D2D_POINT_2F { x: cx, y: cy + dy },
+                            D2D_POINT_2F { x: cx + 4.0, y: cy - dy },
+                            tb,
+                            1.35,
+                            None,
                         );
                     }
                     ctrls.push((combo_rc, StudioControl::ToggleSelect(id)));
@@ -1183,7 +1444,13 @@ impl SettingsStudioRenderer {
                 *y_pos += h + 6.0;
             };
 
-            match self.active_tab {
+            let tab_range = if searching {
+                0..7
+            } else {
+                self.active_tab..(self.active_tab + 1)
+            };
+            for cur_tab in tab_range {
+                match cur_tab {
                 0 => {
                     // ==================== TAB 0: МИНИ-ПЛЕЕР ====================
                     draw_sec(&mut y, "Оформление и тема");
@@ -1251,22 +1518,42 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleCoverTint,
                         &mut self.controls,
                     );
-                    draw_toggle_card(
+                    draw_select_card(
                         &mut y,
-                        "Полоса прогресса в мини-баре",
-                        "Тонкая линия воспроизведения в нижней части капсулы",
-                        cfg.show_progress_bar,
-                        StudioControl::ToggleProgress,
+                        120,
+                        "Стиль полосы прогресса",
+                        "Вариант отображения прогресса трека в мини-плеере",
+                        cfg.progress_bar_style.label(),
+                        ProgressBarStyle::ALL
+                            .iter()
+                            .map(|&s| {
+                                (
+                                    s.label(),
+                                    cfg.progress_bar_style == s,
+                                    StudioControl::SetProgressBarStyle(s),
+                                )
+                            })
+                            .collect(),
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Свечение полосы прогресса",
-                        "Добавляет мягкий неоновый ореол вдоль заполненной части прогресс-бара",
-                        cfg.progress_glow,
-                        StudioControl::ToggleProgressGlow,
+                        "Вращающийся винил",
+                        "Отображает обложку в мини-плеере как круглую вращающуюся пластинку",
+                        cfg.mini_vinyl,
+                        StudioControl::ToggleMiniVinyl,
                         &mut self.controls,
                     );
+                    if cfg.progress_bar_style != ProgressBarStyle::Off {
+                        draw_toggle_card(
+                            &mut y,
+                            "Свечение полосы прогресса",
+                            "Добавляет мягкий неоновый ореол вдоль заполненной части прогресс-бара",
+                            cfg.progress_glow,
+                            StudioControl::ToggleProgressGlow,
+                            &mut self.controls,
+                        );
+                    }
                     draw_toggle_card(
                         &mut y,
                         "Бегущая строка для длинных названий",
@@ -1420,6 +1707,14 @@ impl SettingsStudioRenderer {
                     );
                     draw_toggle_card(
                         &mut y,
+                        "Вращающийся винил",
+                        "Отображает обложку в большом плеере как круглую вращающуюся пластинку",
+                        cfg.popup_vinyl,
+                        StudioControl::TogglePopupVinyl,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
                         "Ползунок громкости приложения",
                         "Показывает индивидуальную регулировку громкости активного плеера",
                         cfg.popup_show_volume,
@@ -1484,6 +1779,24 @@ impl SettingsStudioRenderer {
                                 StudioControl::FsLayout(FullscreenLayout::Centered),
                             ),
                         ],
+                        &mut self.controls,
+                    );
+                    draw_select_card(
+                        &mut y,
+                        122,
+                        "Стиль обложки",
+                        "Квадратная обложка, круглая пластинка или конверт с торчащей вращающейся пластинкой (SoundCloud)",
+                        cfg.fs_cover_style.label(),
+                        FsCoverStyle::ALL
+                            .iter()
+                            .map(|&s| {
+                                (
+                                    s.label(),
+                                    cfg.fs_cover_style == s,
+                                    StudioControl::SetFsCoverStyle(s),
+                                )
+                            })
+                            .collect(),
                         &mut self.controls,
                     );
                     let cur_fs_vis = match cfg.fs_vis_mode {
@@ -2098,7 +2411,9 @@ impl SettingsStudioRenderer {
                         ("Предыдущий трек", &cfg.hk_prev, HotkeySlot::Prev),
                         ("Полноэкранный плеер", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
                     ];
-                    let header_h = 64.0f32;
+                    let hk_desc = "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).";
+                    let hk_desc_h = measure_desc_h(hk_desc, (pw - 32.0).max(120.0));
+                    let header_h = (38.0 + hk_desc_h + 14.0).max(74.0);
                     let row_h = 44.0f32;
                     let card_h = header_h + hks.len() as f32 * row_h + 10.0;
                     let card_rc = D2D_RECT_F {
@@ -2146,10 +2461,7 @@ impl SettingsStudioRenderer {
                         );
                     }
                     if let Some(ref db) = desc_b {
-                        let dw: Vec<u16> =
-                            "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена)."
-                                .encode_utf16()
-                                .collect();
+                        let dw: Vec<u16> = hk_desc.encode_utf16().collect();
                         rt.DrawText(
                             &dw,
                             &self.desc_fmt,
@@ -2157,7 +2469,7 @@ impl SettingsStudioRenderer {
                                 left: card_rc.left + 16.0,
                                 top: card_rc.top + 36.0,
                                 right: card_rc.right - 16.0,
-                                bottom: card_rc.top + 56.0,
+                                bottom: card_rc.top + header_h - 10.0,
                             },
                             db,
                             Default::default(),
@@ -2336,38 +2648,49 @@ impl SettingsStudioRenderer {
                         ],
                         &mut self.controls,
                     );
-                    let an_items: Vec<(&'static str, bool, StudioControl)> = AnchorEdge::ALL
-                        .iter()
-                        .copied()
-                        .map(|a| (a.label(), cfg.anchor == a, StudioControl::Anchor(a)))
-                        .collect();
-                    draw_select_card(
-                        &mut y,
-                        62,
-                        "Точка привязки",
-                        "Угол или сторона экрана, от которой отсчитываются отступы",
-                        cfg.anchor.label(),
-                        an_items,
-                        &mut self.controls,
-                    );
-                    draw_slider_card(
-                        &mut y,
-                        "Отступ по горизонтали (X)",
-                        "Смещение мини-плеера от выбранного края по оси X",
-                        &format!("{} px", cfg.offset_x),
-                        (cfg.offset_x as f32 + 200.0) / 800.0,
-                        SliderId::OffsetX,
-                        &mut self.controls,
-                    );
-                    draw_slider_card(
-                        &mut y,
-                        "Отступ по вертикали (Y)",
-                        "Смещение мини-плеера от выбранного края по оси Y",
-                        &format!("{} px", cfg.offset_y),
-                        (cfg.offset_y as f32 + 40.0) / 140.0,
-                        SliderId::OffsetY,
-                        &mut self.controls,
-                    );
+                    if cfg.position_mode == PositionMode::Free {
+                        draw_toggle_card(
+                            &mut y,
+                            "Зафиксировать позицию",
+                            "Блокирует случайное перетаскивание мини-плеера мышью в свободном режиме",
+                            cfg.lock_free_position,
+                            StudioControl::ToggleLockFreePos,
+                            &mut self.controls,
+                        );
+                    } else {
+                        let an_items: Vec<(&'static str, bool, StudioControl)> = AnchorEdge::ALL
+                            .iter()
+                            .copied()
+                            .map(|a| (a.label(), cfg.anchor == a, StudioControl::Anchor(a)))
+                            .collect();
+                        draw_select_card(
+                            &mut y,
+                            62,
+                            "Точка привязки",
+                            "Угол или сторона экрана, от которой отсчитываются отступы",
+                            cfg.anchor.label(),
+                            an_items,
+                            &mut self.controls,
+                        );
+                        draw_slider_card(
+                            &mut y,
+                            "Отступ по горизонтали (X)",
+                            "Смещение мини-плеера от выбранного края по оси X",
+                            &format!("{} px", cfg.offset_x),
+                            (cfg.offset_x as f32 + 200.0) / 800.0,
+                            SliderId::OffsetX,
+                            &mut self.controls,
+                        );
+                        draw_slider_card(
+                            &mut y,
+                            "Отступ по вертикали (Y)",
+                            "Смещение мини-плеера от выбранного края по оси Y",
+                            &format!("{} px", cfg.offset_y),
+                            (cfg.offset_y as f32 + 40.0) / 140.0,
+                            SliderId::OffsetY,
+                            &mut self.controls,
+                        );
+                    }
 
                     draw_sec(&mut y, "Поведение и автозапуск");
                     draw_toggle_card(
@@ -2396,8 +2719,10 @@ impl SettingsStudioRenderer {
                     );
                 }
             }
+            }
 
             // Reset this page to defaults card at the bottom of every tab (RustyFiles style)
+            if !searching {
             y += 10.0;
             {
                 let desc_txt = "Параметры на этой вкладке вернутся к значениям по умолчанию; настройки других страниц не изменятся.";
@@ -2496,6 +2821,7 @@ impl SettingsStudioRenderer {
                 }
                 y += ch + 6.0;
             }
+            }
 
             // Compute max scroll for this tab
             let content_h = (y - start_y) + 16.0;
@@ -2527,11 +2853,13 @@ impl SettingsStudioRenderer {
 
             rt.PopAxisAlignedClip();
 
-            // Floating WinUI 3 Select Dropdown Menu (rendered OUTSIDE clip, on top of everything!)
+            // Floating WinUI 3 Select Dropdown Menu (smooth clip-reveal + slide animation)
             if let Some((anchor, items)) = pending_dropdown {
                 let item_h = 32.0f32;
-                let menu_h = items.len() as f32 * item_h + 8.0;
-                let menu_top = if anchor.bottom + 4.0 + menu_h > dip_h - 8.0 {
+                let full_menu_h = items.len() as f32 * item_h + 8.0;
+                let menu_h = (full_menu_h * dd_ease).max(6.0);
+                let open_up = anchor.bottom + 4.0 + full_menu_h > dip_h - 8.0;
+                let menu_top = if open_up {
                     (anchor.top - 4.0 - menu_h).max(8.0)
                 } else {
                     anchor.bottom + 4.0
@@ -2542,7 +2870,10 @@ impl SettingsStudioRenderer {
                     right: anchor.right,
                     bottom: menu_top + menu_h,
                 };
-                if let Ok(mbg) = rt.CreateSolidColorBrush(&color(0.165, 0.165, 0.180, 0.99), None) {
+                if let Ok(mbg) = rt.CreateSolidColorBrush(
+                    &color(0.165, 0.165, 0.180, 0.99 * dd_ease),
+                    None,
+                ) {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: menu_rc,
@@ -2552,7 +2883,10 @@ impl SettingsStudioRenderer {
                         &mbg,
                     );
                 }
-                if let Ok(mbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None) {
+                if let Ok(mbr) = rt.CreateSolidColorBrush(
+                    &color(1.0, 1.0, 1.0, 0.14 * dd_ease),
+                    None,
+                ) {
                     rt.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: menu_rc,
@@ -2564,12 +2898,18 @@ impl SettingsStudioRenderer {
                         None,
                     );
                 }
+                rt.PushAxisAlignedClip(&menu_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                let slide_y = if open_up {
+                    (1.0 - dd_ease) * 10.0
+                } else {
+                    -(1.0 - dd_ease) * 10.0
+                };
                 for (idx, (label, is_sel, ctrl)) in items.into_iter().enumerate() {
                     let irc = D2D_RECT_F {
                         left: menu_rc.left + 4.0,
-                        top: menu_rc.top + 4.0 + idx as f32 * item_h,
+                        top: menu_rc.top + 4.0 + idx as f32 * item_h + slide_y,
                         right: menu_rc.right - 4.0,
-                        bottom: menu_rc.top + 4.0 + (idx as f32 + 1.0) * item_h - 2.0,
+                        bottom: menu_rc.top + 4.0 + (idx as f32 + 1.0) * item_h - 2.0 + slide_y,
                     };
                     if is_sel || is_hov(irc) {
                         if let Ok(hb) = rt.CreateSolidColorBrush(
@@ -2626,6 +2966,7 @@ impl SettingsStudioRenderer {
                     }
                     self.controls.push((irc, ctrl));
                 }
+                rt.PopAxisAlignedClip();
             }
 
             if let Ok(rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {

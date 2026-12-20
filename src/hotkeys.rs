@@ -55,7 +55,7 @@ pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
             "/" => vk = Some(0xBF),
             "-" => vk = Some(0xBD),
             "=" => vk = Some(0xBB),
-            s if s.starts_with('F') && s.len() <= 3 => {
+            s if s.starts_with('F') && s.len() >= 2 && s.len() <= 3 => {
                 if let Ok(n) = s[1..].parse::<u32>() {
                     if (1..=24).contains(&n) {
                         vk = Some(0x70 + n - 1);

@@ -50,17 +50,21 @@ fn is_good_match(req_title: &str, req_artist: &str, got_title: &str, got_artist:
     if rt.is_empty() || gt.is_empty() {
         return false;
     }
-    let full_req = if ra.is_empty() {
-        rt.clone()
-    } else {
-        format!("{} {}", ra, rt)
-    };
-    let title_ok = gt.contains(&rt) || rt.contains(&gt) || full_req.contains(&gt);
-    let artist_ok = ra.is_empty()
-        || ga.contains(&ra)
-        || ra.contains(&ga)
-        || full_req.contains(&ga);
-    title_ok && artist_ok
+    // Never replace SoundCloud remixes / speed-ups / slowed / edits with unrelated official covers
+    for noise in ["speed up", "sped up", "slowed", "reverb", "remix", "bootleg", "mashup", "edit"] {
+        if rt.contains(noise) && !gt.contains(noise) {
+            return false;
+        }
+    }
+    let title_exact = gt == rt;
+    let artist_exact = !ra.is_empty() && (ga == ra || ga.contains(&ra) || ra.contains(&ga));
+    // Require exact title match + artist match (or exact "artist title" match when artist is embedded in title)
+    if title_exact && (ra.is_empty() || artist_exact) {
+        return true;
+    }
+    // Handle SoundCloud titles formatted as "Artist - Track" where req_artist is the uploader name
+    let full_got = format!("{} {}", ga, gt);
+    rt == full_got || (rt.contains(&ga) && rt.contains(&gt) && gt.len() >= 4 && ga.len() >= 3)
 }
 
 fn fetch_itunes_hd(query: &str, req_title: &str, req_artist: &str) -> Option<String> {
@@ -111,14 +115,53 @@ fn fetch_deezer_hd(query: &str, req_title: &str, req_artist: &str) -> Option<Str
     None
 }
 
-/// Fetches a 600x600 / 1000x1000 HD cover image in the background for tracks whose SMTC thumbnail is tiny.
+fn fetch_soundcloud_500(query: &str) -> Option<String> {
+    let url = format!(
+        "https://soundcloud.com/search/sounds?q={}",
+        url_encode(query)
+    );
+    let data = curl_get(&url)?;
+    let html = String::from_utf8_lossy(&data);
+    // SoundCloud embeds track artwork URLs like https://i1.sndcdn.com/artworks-XXXX-large.jpg
+    let prefix = "https://i1.sndcdn.com/artworks-";
+    if let Some(pos) = html.find(prefix) {
+        let rest = &html[pos..];
+        let end = rest
+            .find(|c: char| c == '"' || c == '\'' || c == '\\' || c == '<' || c.is_whitespace())
+            .unwrap_or(rest.len().min(160));
+        let raw_url = &rest[..end];
+        if raw_url.len() > prefix.len() + 6 {
+            let hd = raw_url
+                .replace("-large.", "-t500x500.")
+                .replace("-t200x200.", "-t500x500.")
+                .replace("-t300x300.", "-t500x500.")
+                .replace("-badge.", "-t500x500.")
+                .replace("-small.", "-t500x500.");
+            return Some(hd);
+        }
+    }
+    None
+}
+
+/// Fetches a 500x500 / 600x600 HD cover image in the background:
+/// - SoundCloud: SoundCloud 500x500 artwork first, then strict iTunes/Deezer fallback
+/// - Yandex Music: strict iTunes/Deezer 600x600 / 1000x1000
+/// - Other apps: only when SMTC has no thumbnail
 pub fn spawn_hd_cover_fetch(
     key: String,
+    source_name: String,
     title: String,
     artist: String,
+    has_smtc_cover: bool,
     cache: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
     on_ready: impl FnOnce(String, Vec<u8>) + Send + 'static,
 ) {
+    let is_sc = source_name == "SoundCloud";
+    let is_ym = source_name == "Яндекс Музыка";
+    if !is_sc && !is_ym && has_smtc_cover {
+        return;
+    }
+
     {
         let mut map = cache.lock().unwrap();
         if let Some(existing) = map.get(&key) {
@@ -144,8 +187,15 @@ pub fn spawn_hd_cover_fetch(
             return;
         }
 
-        let img_url = fetch_itunes_hd(&query, &clean_title, &artist)
-            .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist));
+        let img_url = if is_sc {
+            fetch_soundcloud_500(&query)
+                .or_else(|| fetch_itunes_hd(&query, &clean_title, &artist))
+                .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist))
+        } else {
+            fetch_itunes_hd(&query, &clean_title, &artist)
+                .or_else(|| fetch_deezer_hd(&query, &clean_title, &artist))
+        };
+        let mut succeeded = false;
         if let Some(url) = img_url {
             if let Some(bytes) = curl_get(&url) {
                 if bytes.len() > 2048 {
@@ -155,8 +205,14 @@ pub fn spawn_hd_cover_fetch(
                         }
                         map.insert(key.clone(), Some(bytes.clone()));
                     }
-                    on_ready(key, bytes);
+                    on_ready(key.clone(), bytes);
+                    succeeded = true;
                 }
+            }
+        }
+        if !succeeded {
+            if let Ok(mut map) = cache.lock() {
+                map.remove(&key);
             }
         }
     });

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -408,6 +409,99 @@ impl FsVisPlacement {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressBarStyle {
+    BottomLine,
+    TopLine,
+    BackgroundFill,
+    Off,
+}
+
+impl ProgressBarStyle {
+    pub const ALL: [ProgressBarStyle; 4] = [
+        ProgressBarStyle::BottomLine,
+        ProgressBarStyle::TopLine,
+        ProgressBarStyle::BackgroundFill,
+        ProgressBarStyle::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProgressBarStyle::BottomLine => "Полоса снизу",
+            ProgressBarStyle::TopLine => "Полоса сверху",
+            ProgressBarStyle::BackgroundFill => "Заливка фона",
+            ProgressBarStyle::Off => "Выкл",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VinylMode {
+    Off,
+    MiniBar,
+    Popup,
+    Fullscreen,
+    All,
+}
+
+impl VinylMode {
+    pub const ALL: [VinylMode; 5] = [
+        VinylMode::Off,
+        VinylMode::MiniBar,
+        VinylMode::Popup,
+        VinylMode::Fullscreen,
+        VinylMode::All,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VinylMode::Off => "Выкл",
+            VinylMode::MiniBar => "Только мини-плеер",
+            VinylMode::Popup => "Только большой",
+            VinylMode::Fullscreen => "Только полный экран",
+            VinylMode::All => "Везде",
+        }
+    }
+
+    pub fn in_mini(self) -> bool {
+        matches!(self, VinylMode::MiniBar | VinylMode::All)
+    }
+
+    pub fn in_popup(self) -> bool {
+        matches!(self, VinylMode::Popup | VinylMode::All)
+    }
+
+    pub fn in_fullscreen(self) -> bool {
+        matches!(self, VinylMode::Fullscreen | VinylMode::All)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FsCoverStyle {
+    Square,
+    VinylDisc,
+    VinylSleeve,
+}
+
+impl FsCoverStyle {
+    pub const ALL: [FsCoverStyle; 3] = [
+        FsCoverStyle::Square,
+        FsCoverStyle::VinylDisc,
+        FsCoverStyle::VinylSleeve,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FsCoverStyle::Square => "Квадратная",
+            FsCoverStyle::VinylDisc => "Виниловая пластинка",
+            FsCoverStyle::VinylSleeve => "Конверт с пластинкой (SoundCloud)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -419,6 +513,7 @@ pub struct AppConfig {
     pub offset_y: i32,
     pub free_x: i32,
     pub free_y: i32,
+    pub lock_free_position: bool,
     pub force_topmost: bool,
     pub hide_in_fullscreen: bool,
 
@@ -437,6 +532,10 @@ pub struct AppConfig {
     pub border_opacity: f32,
     pub cover_glow_strength: f32,
     pub show_progress_bar: bool,
+    pub progress_bar_style: ProgressBarStyle,
+    pub vinyl_mode: VinylMode,
+    pub mini_vinyl: bool,
+    pub popup_vinyl: bool,
     pub progress_glow: bool,
     pub dynamic_cover_tint: bool,
     pub marquee_titles: bool,
@@ -481,6 +580,7 @@ pub struct AppConfig {
 
     /// Fullscreen Player Customization
     pub fs_layout: FullscreenLayout,
+    pub fs_cover_style: FsCoverStyle,
     pub fs_cover_size: i32,
     pub fs_vis_mode: VisualizerMode,
     pub fs_vis_placement: FsVisPlacement,
@@ -500,6 +600,9 @@ pub struct AppConfig {
     pub vpn_split_mode: VpnSplitMode,
     pub vpn_split_apps: Vec<String>,
     pub wiresock_exe_path: String,
+
+    /// Persisted per-app volumes (survives reboot)
+    pub saved_app_volumes: HashMap<String, f32>,
 }
 
 impl Default for AppConfig {
@@ -512,6 +615,7 @@ impl Default for AppConfig {
             offset_y: 5,
             free_x: 64,
             free_y: 1020,
+            lock_free_position: false,
             force_topmost: true,
             hide_in_fullscreen: true,
 
@@ -529,6 +633,10 @@ impl Default for AppConfig {
             border_opacity: 0.10,
             cover_glow_strength: 0.28,
             show_progress_bar: true,
+            progress_bar_style: ProgressBarStyle::BottomLine,
+            vinyl_mode: VinylMode::Off,
+            mini_vinyl: false,
+            popup_vinyl: false,
             progress_glow: true,
             dynamic_cover_tint: true,
             marquee_titles: true,
@@ -570,6 +678,7 @@ impl Default for AppConfig {
             vpn_green_bg: true,
 
             fs_layout: FullscreenLayout::Centered,
+            fs_cover_style: FsCoverStyle::Square,
             fs_cover_size: 310,
             fs_vis_mode: VisualizerMode::Wave,
             fs_vis_placement: FsVisPlacement::BelowInfo,
@@ -588,6 +697,7 @@ impl Default for AppConfig {
             vpn_split_apps: Vec::new(),
             wiresock_exe_path: r"C:\Program Files\WireSock VPN Client\bin\wiresock-client.exe"
                 .to_string(),
+            saved_app_volumes: HashMap::new(),
         }
     }
 }
@@ -635,6 +745,8 @@ impl AppConfig {
                 self.border_opacity = 0.12;
                 self.cover_glow_strength = 0.20;
                 self.show_progress_bar = false;
+                self.progress_bar_style = ProgressBarStyle::Off;
+                self.vinyl_mode = VinylMode::Off;
                 self.hover_controls = false;
             }
             VisualStyle::MacOsDynamic => {
@@ -647,12 +759,17 @@ impl AppConfig {
                 self.border_opacity = 0.14;
                 self.cover_glow_strength = 0.28;
                 self.show_progress_bar = false;
+                self.progress_bar_style = ProgressBarStyle::Off;
+                self.vinyl_mode = VinylMode::Off;
                 self.hover_controls = true;
                 self.hover_expand = true;
                 self.anim_profile = AnimationProfile::MacOsSpring;
             }
             VisualStyle::RustyDock => {
-                self.height = 42;
+                self.popup_layout = PopupLayout::WindhawkCard;
+                self.capsule_layout = CapsuleLayout::Split;
+                self.vpn_badge_style = VpnBadgeStyle::FullBadge;
+                self.height = 43;
                 self.width = 312;
                 self.corner_radius = 12.0;
                 self.opacity = 0.93;
@@ -660,6 +777,11 @@ impl AppConfig {
                 self.border_opacity = 0.10;
                 self.cover_glow_strength = 0.28;
                 self.show_progress_bar = true;
+                self.progress_bar_style = ProgressBarStyle::BottomLine;
+                self.vinyl_mode = VinylMode::Off;
+                self.hover_controls = false;
+                self.popup_border = true;
+                self.popup_fluent_card = true;
             }
             VisualStyle::ImmersiveGlow => {
                 self.popup_layout = PopupLayout::AppleCentered;
@@ -671,6 +793,8 @@ impl AppConfig {
                 self.border_opacity = 0.18;
                 self.cover_glow_strength = 0.78;
                 self.show_progress_bar = true;
+                self.progress_bar_style = ProgressBarStyle::BackgroundFill;
+                self.vinyl_mode = VinylMode::Off;
             }
             VisualStyle::LiquidPill => {
                 self.height = 44;
@@ -681,6 +805,8 @@ impl AppConfig {
                 self.border_opacity = 0.24;
                 self.cover_glow_strength = 0.42;
                 self.show_progress_bar = false;
+                self.progress_bar_style = ProgressBarStyle::Off;
+                self.vinyl_mode = VinylMode::Off;
             }
             VisualStyle::VinylCard => {
                 self.height = 44;
@@ -691,6 +817,8 @@ impl AppConfig {
                 self.border_opacity = 0.14;
                 self.cover_glow_strength = 0.36;
                 self.show_progress_bar = true;
+                self.progress_bar_style = ProgressBarStyle::BottomLine;
+                self.vinyl_mode = VinylMode::All;
             }
         }
     }
