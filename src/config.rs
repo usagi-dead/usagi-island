@@ -250,14 +250,16 @@ pub enum VisualizerMode {
     Bars,
     Mirrored,
     Wave,
+    SilkWaves,
     Off,
 }
 
 impl VisualizerMode {
-    pub const ALL: [VisualizerMode; 4] = [
+    pub const ALL: [VisualizerMode; 5] = [
         VisualizerMode::Bars,
         VisualizerMode::Mirrored,
         VisualizerMode::Wave,
+        VisualizerMode::SilkWaves,
         VisualizerMode::Off,
     ];
 
@@ -266,6 +268,7 @@ impl VisualizerMode {
             VisualizerMode::Bars => "Столбики",
             VisualizerMode::Mirrored => "Зеркальный",
             VisualizerMode::Wave => "Гладкая волна",
+            VisualizerMode::SilkWaves => "Шёлковые волны",
             VisualizerMode::Off => "Выкл",
         }
     }
@@ -869,11 +872,11 @@ impl AppConfig {
                 self.dynamic_cover_tint = true;
                 self.marquee_titles = true;
                 self.light_theme = false;
-                self.popup_blur = false;
+                self.popup_blur = true;
                 self.popup_border = true;
                 self.popup_fluent_card = true;
                 self.popup_anim_dir = PopupAnimDir::FromBottom;
-                self.popup_volume_style = PopupVolumeStyle::BarBottom;
+                self.popup_volume_style = PopupVolumeStyle::HoverButton;
                 self.cover_click_play_pause = true;
                 self.hide_when_no_media = true;
                 self.hover_controls = true;
@@ -889,15 +892,15 @@ impl AppConfig {
                 self.mini_vis_gain = 2.00;
                 self.popup_vis_gain = 1.50;
                 self.fs_vis_gain = 1.0;
-                self.vis_smoothing = 0.64;
-                self.vis_low_freq = 0.02;
-                self.vis_high_freq = 0.45;
-                self.vis_freq_preset = VisFreqPreset::BeatPunch;
+                self.vis_smoothing = 0.83;
+                self.vis_low_freq = 0.01;
+                self.vis_high_freq = 0.28;
+                self.vis_freq_preset = VisFreqPreset::BassDrops;
                 self.vis_capture_active_only = true;
                 self.fs_layout = FullscreenLayout::SplitWide;
                 self.fs_cover_style = FsCoverStyle::VinylSleeve;
                 self.fs_cover_size = 460;
-                self.fs_vis_mode = VisualizerMode::Mirrored;
+                self.fs_vis_mode = VisualizerMode::SilkWaves;
                 self.fs_vis_height = 64.0;
                 self.fs_bass_pulse = 1.5;
             }

@@ -762,7 +762,15 @@ fn execute_set_player_mode(mode: PlayerMode) {
                 ),
             };
             app.player_opens_from_bottom = from_bottom;
-            WinAction::Show(app.hwnd_player, x, y, pw, ph)
+            // Add 24 DIP outer breathing room on all sides so spring overshoot never clips!
+            let pad_px = (24.0 * scale).round() as i32;
+            WinAction::Show(
+                app.hwnd_player,
+                x - pad_px,
+                y - pad_px,
+                pw + pad_px * 2,
+                ph + pad_px * 2,
+            )
         }
     });
 
@@ -2270,6 +2278,18 @@ unsafe extern "system" fn studio_wnd_proc(
                         let _ = app.cfg.save();
                         if app.player_mode == PlayerMode::Popup {
                             apply_popup_blur(app.hwnd_player, false, false);
+                            if app.cfg.popup_blur {
+                                let mut wr = RECT::default();
+                                unsafe {
+                                    let _ = GetWindowRect(app.hwnd_player, &mut wr);
+                                }
+                                app.player_renderer.capture_backdrop(
+                                    wr.left,
+                                    wr.top,
+                                    (wr.right - wr.left).max(1),
+                                    (wr.bottom - wr.top).max(1),
+                                );
+                            }
                         }
                     }
                     StudioControl::TogglePopupBorder => {

@@ -1988,23 +1988,29 @@ impl SettingsStudioRenderer {
                     );
                     let cur_fs_vis = match cfg.fs_vis_mode {
                         VisualizerMode::Wave => "Горизонт (нить)",
+                        VisualizerMode::SilkWaves => "Шёлковые волны",
                         VisualizerMode::Off => "Выкл",
-                        _ => "Спектр (волна)",
+                        _ => "Спектр (столбики)",
                     };
                     draw_select_card(
                         &mut y,
                         21,
                         "Стиль визуализатора",
-                        "Плотная симметричная волна под текстом или светящаяся нить через весь экран",
+                        "Симметричные столбики, переплетённые шёлковые волны или светящаяся нить",
                         cur_fs_vis,
                         vec![
                             (
-                                "Спектр (волна)",
+                                "Спектр (столбики)",
                                 matches!(
                                     cfg.fs_vis_mode,
                                     VisualizerMode::Mirrored | VisualizerMode::Bars
                                 ),
                                 StudioControl::FsVisMode(VisualizerMode::Mirrored),
+                            ),
+                            (
+                                "Шёлковые волны",
+                                cfg.fs_vis_mode == VisualizerMode::SilkWaves,
+                                StudioControl::FsVisMode(VisualizerMode::SilkWaves),
                             ),
                             (
                                 "Горизонт (нить)",

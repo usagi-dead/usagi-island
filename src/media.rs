@@ -791,7 +791,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
 
                 if let Some((cov, acc, sec)) = new_cover {
                     guard.cover_bytes = cov.map(Arc::new);
-                    guard.cover_version = cover_ver;
+                    guard.cover_version = guard.cover_version.wrapping_add(1);
                     guard.accent_rgb = acc;
                     guard.secondary_rgb = sec;
                 }

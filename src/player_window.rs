@@ -203,6 +203,183 @@ unsafe fn draw_radial_glow(
 }
 
 /// Fullscreen Visualizer Style 1 (Mockup 1): Dense symmetrical glowing waveform
+unsafe fn draw_fs_silk_waves(
+    factory: &windows::Win32::Graphics::Direct2D::ID2D1Factory,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    rect: D2D_RECT_F,
+    bars: &[f32],
+    acc: [f32; 3],
+    alpha: f32,
+    sensitivity: f32,
+    phase: f32,
+) {
+    let w = (rect.right - rect.left).max(1.0);
+    let h = (rect.bottom - rect.top).max(1.0);
+    let mid_y = (rect.top + rect.bottom) * 0.5;
+    let max_amp = h * 0.49;
+    let n_src = bars.len().max(1);
+
+    let band_energy = |lo: usize, hi: usize| -> f32 {
+        let lo = lo.min(n_src - 1);
+        let hi = hi.min(n_src).max(lo + 1);
+        let mut sum = 0.0f32;
+        let mut peak = 0.0f32;
+        for &b in &bars[lo..hi] {
+            let v = b.max(0.0);
+            sum += v;
+            if v > peak {
+                peak = v;
+            }
+        }
+        let avg = sum / (hi - lo) as f32;
+        let combined = avg * 0.45 + peak * 0.55;
+        (combined.powf(0.56) * sensitivity * 2.65).clamp(0.0, 1.35)
+    };
+
+    let e_bass = band_energy(0, 4);
+    let e_low = band_energy(3, 8);
+    let e_mid = band_energy(6, 12);
+    let e_high = band_energy(10, 16);
+
+    // 4 intertwined silky sine/spectrum ribbons
+    // IMPORTANT: p_mul MUST be an integer (1, -1, 2, -2) so wrapping `phase % TAU` is 100% seamless with ZERO jumps!
+    let layers: [(f32, f32, f32, f32, f32, f32, f32); 4] = [
+        (2.0, 1.0, 0.0, e_bass, 0.22, 0.92, 1.65),
+        (2.5, -1.0, 1.5, e_low, 0.18, 0.78, 1.35),
+        (3.0, 2.0, 2.8, e_mid, 0.14, 0.62, 1.15),
+        (3.5, -2.0, 4.2, e_high, 0.10, 0.46, 0.95),
+    ];
+
+    let steps = 76usize;
+    // Rich, saturated track accent color (matches seekbar & spectrum bars 1:1!)
+    let core_rgb = [
+        (acc[0] * 0.76 + 0.24).min(1.0),
+        (acc[1] * 0.76 + 0.24).min(1.0),
+        (acc[2] * 0.76 + 0.24).min(1.0),
+    ];
+
+    // Push horizontal fade-out opacity mask so BOTH ends dissolve smoothly into 0% opacity!
+    let mut pushed_fade_layer = false;
+    let fade_stops = [
+        D2D1_GRADIENT_STOP { position: 0.00, color: color(1.0, 1.0, 1.0, 0.0) },
+        D2D1_GRADIENT_STOP { position: 0.18, color: color(1.0, 1.0, 1.0, 1.0) },
+        D2D1_GRADIENT_STOP { position: 0.82, color: color(1.0, 1.0, 1.0, 1.0) },
+        D2D1_GRADIENT_STOP { position: 1.00, color: color(1.0, 1.0, 1.0, 0.0) },
+    ];
+    if let Ok(fgs) = rt.CreateGradientStopCollection(&fade_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+        let flp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: rect.left, y: mid_y },
+            endPoint: D2D_POINT_2F { x: rect.right, y: mid_y },
+        };
+        if let Ok(fade_brush) = rt.CreateLinearGradientBrush(&flp, None, &fgs) {
+            if let Ok(layer) = rt.CreateLayer(None) {
+                let lp = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS {
+                    contentBounds: rect,
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(Some(fade_brush.into())),
+                    layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS_NONE,
+                };
+                rt.PushLayer(&lp, &layer);
+                pushed_fade_layer = true;
+            }
+        }
+    }
+
+    for (cycles, p_mul, p_off, energy, fill_a, stroke_a, stroke_w) in layers {
+        let amp = (max_amp * (0.08 + energy * 0.92)).clamp(2.0, max_amp);
+        let mut pts = Vec::with_capacity(steps + 1);
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let env = (t * std::f32::consts::PI).sin().max(0.0).powf(1.25);
+            let src_f = t * (n_src.saturating_sub(1)) as f32;
+            let i0 = (src_f.floor() as usize).min(n_src - 1);
+            let i1 = (i0 + 1).min(n_src - 1);
+            let frac = src_f - i0 as f32;
+            let local_b = bars[i0] * (1.0 - frac) + bars[i1] * frac;
+            let local_boost = 0.65 + (local_b.powf(0.6) * sensitivity * 1.15).min(0.85);
+
+            let theta = t * std::f32::consts::TAU * cycles + phase * p_mul + p_off;
+            let y = mid_y + (theta.sin() * amp * env * local_boost).clamp(-max_amp, max_amp);
+            pts.push(D2D_POINT_2F {
+                x: rect.left + t * w,
+                y,
+            });
+        }
+
+        // 1. Silky vertical-gradient ribbon fill (luminous at crests, transparent at center line!)
+        if let Ok(fill_geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = fill_geo.Open() {
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: rect.left,
+                        y: mid_y,
+                    },
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+                );
+                for &pt in &pts {
+                    sink.AddLine(pt);
+                }
+                sink.AddLine(D2D_POINT_2F {
+                    x: rect.right,
+                    y: mid_y,
+                });
+                sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    let vstops = [
+                        D2D1_GRADIENT_STOP { position: 0.0, color: color(acc[0], acc[1], acc[2], fill_a * alpha) },
+                        D2D1_GRADIENT_STOP { position: 0.5, color: color(acc[0], acc[1], acc[2], 0.0) },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: color(acc[0], acc[1], acc[2], fill_a * alpha) },
+                    ];
+                    if let Ok(vgs) = rt.CreateGradientStopCollection(&vstops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                        let vlp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: D2D_POINT_2F { x: rect.left, y: mid_y - max_amp },
+                            endPoint: D2D_POINT_2F { x: rect.left, y: mid_y + max_amp },
+                        };
+                        if let Ok(fb) = rt.CreateLinearGradientBrush(&vlp, None, &vgs) {
+                            rt.FillGeometry(&fill_geo, &fb, None);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Luminous accent silk stroke (soft glow + crisp core)
+        if let Ok(line_geo) = factory.CreatePathGeometry() {
+            if let Ok(sink) = line_geo.Open() {
+                sink.BeginFigure(
+                    pts[0],
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                for &pt in &pts[1..] {
+                    sink.AddLine(pt);
+                }
+                sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
+                if sink.Close().is_ok() {
+                    if let Ok(gb) = rt.CreateSolidColorBrush(
+                        &color(acc[0], acc[1], acc[2], stroke_a * 0.42 * alpha),
+                        None,
+                    ) {
+                        rt.DrawGeometry(&line_geo, &gb, stroke_w * 3.0, None);
+                    }
+                    if let Ok(cb) = rt.CreateSolidColorBrush(
+                        &color(core_rgb[0], core_rgb[1], core_rgb[2], stroke_a * alpha),
+                        None,
+                    ) {
+                        rt.DrawGeometry(&line_geo, &cb, stroke_w, None);
+                    }
+                }
+            }
+        }
+    }
+
+    if pushed_fade_layer {
+        rt.PopLayer();
+    }
+}
+
 unsafe fn draw_fs_spectrum_waveform(
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     rect: D2D_RECT_F,
@@ -237,7 +414,8 @@ unsafe fn draw_fs_spectrum_waveform(
     let n_src = bars.len().max(1);
     for i in 0..count {
         let t = i as f32 / (count - 1).max(1) as f32;
-        let env = (t * std::f32::consts::PI).sin().max(0.0).powf(0.45);
+        let env_t = (i as f32 + 0.5) / count as f32;
+        let env = 0.18 + 0.82 * (env_t * std::f32::consts::PI).sin().max(0.0).powf(0.45);
         // Sample symmetrically / smoothly across audio bins
         let src_f = t * (n_src.saturating_sub(1)) as f32;
         let idx0 = (src_f.floor() as usize).min(n_src - 1);
@@ -368,6 +546,7 @@ pub struct ExpandedPlayerRenderer {
     vinyl_angle: f32,
     wave_phase: f32,
     fs_vol_expand: f32,
+    fs_top_bar_reveal: f32,
 
     /// macOS Physics Springs
     pub open_spring: Spring,
@@ -486,6 +665,7 @@ impl ExpandedPlayerRenderer {
             vinyl_angle: 0.0,
             wave_phase: 0.0,
             fs_vol_expand: 0.0,
+            fs_top_bar_reveal: 0.0,
             open_spring: Spring::new(0.0),
             closing_to_hidden: false,
             cover_scale: Spring::new(1.0),
@@ -781,11 +961,12 @@ impl ExpandedPlayerRenderer {
                 bottom: dip_h,
             }
         } else {
+            let pad = 24.0f32;
             let base = D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
-                right: dip_w,
-                bottom: dip_h,
+                left: pad,
+                top: pad,
+                right: (dip_w - pad).max(pad + 40.0),
+                bottom: (dip_h - pad).max(pad + 40.0),
             };
             let s = 0.88 + 0.12 * open_t;
             let mut sr = scale_rect_about_center(base, s);
@@ -867,9 +1048,9 @@ impl ExpandedPlayerRenderer {
             // 2. Card Base + Ambient Mesh (AppleCentered removed — always use clean WindhawkCard in Popup!)
             let is_windhawk_card = !is_fs;
             let blur_alpha = if !is_fs && cfg.popup_blur {
-                0.68
+                0.54
             } else if is_fs && cfg.fs_blur {
-                0.80
+                0.78
             } else {
                 0.97
             };
@@ -1141,13 +1322,15 @@ impl ExpandedPlayerRenderer {
                     );
                 }
 
-                // Soft smooth ambient glow behind the 1:1 cover art
+                // Soft smooth ambient glow behind the 1:1 cover art (strictly clipped inside the popup card!)
                 if cfg.cover_glow_strength > 0.02 {
                     let g_cx = (art_rect.left + art_rect.right) * 0.5;
                     let g_cy = (art_rect.top + art_rect.bottom) * 0.5;
                     let g_rad = (art_rect.right - art_rect.left) * 0.78;
                     let g_str = cfg.cover_glow_strength.max(0.45);
-                    draw_radial_glow(rt, g_cx, g_cy, g_rad, acc, 0.52 * g_str * alpha);
+                    with_rounded_clip(factory, rt, card_rect, card_radius, || {
+                        draw_radial_glow(rt, g_cx, g_cy, g_rad, acc, 0.52 * g_str * alpha);
+                    });
                 }
 
                 if let Some(ref bmp) = self.cover_bitmap {
@@ -1674,12 +1857,19 @@ impl ExpandedPlayerRenderer {
                         );
                     }
                 }
-                let play_bg = color(
-                    fg_rgb[0],
-                    fg_rgb[1],
-                    fg_rgb[2],
-                    (if is_light { 0.07 } else { 0.11 } + 0.08 * self.hov_play) * alpha,
-                );
+                // Live frosted-glass blur behind the Play button (blurs the visualizer wave underneath!)
+                self.surface.draw_frosted_region(play_sr, play_rad, scale, 7, alpha);
+                // Dark smoked-glass tint so Play button stays sleek and never blinds the eye
+                let play_bg = if is_light {
+                    color(0.96, 0.96, 0.98, (0.38 + 0.12 * self.hov_play) * alpha)
+                } else {
+                    color(
+                        0.08 + acc[0] * 0.06,
+                        0.08 + acc[1] * 0.06,
+                        0.10 + acc[2] * 0.06,
+                        (0.46 + 0.10 * self.hov_play) * alpha,
+                    )
+                };
                 if let Ok(pb) = rt.CreateSolidColorBrush(&play_bg, None) {
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -1882,9 +2072,9 @@ impl ExpandedPlayerRenderer {
 
                         // Unified frosted pill expanding UPWARD from the speaker icon (1:1 Fullscreen look!)
                         if exp > 0.02 {
-                            let pill_w = 44.0f32;
-                            let pill_b = icon_rc.bottom + 4.0;
-                            let pill_h = 36.0 + 142.0 * exp;
+                            let pill_w = 46.0f32;
+                            let pill_b = icon_rc.bottom + 10.0;
+                            let pill_h = 48.0 + 150.0 * exp;
                             let pill_t = pill_b - pill_h;
                             let pill_rc = D2D_RECT_F {
                                 left: v_cx - pill_w * 0.5,
@@ -1897,23 +2087,39 @@ impl ExpandedPlayerRenderer {
                                 radiusX: pill_w * 0.5,
                                 radiusY: pill_w * 0.5,
                             };
-                            // Soft elevation shadow behind pill so it floats cleanly above controls
+                            // Subtle elevation shadow behind pill
                             draw_radial_glow(
                                 rt,
                                 v_cx,
                                 (pill_t + pill_b) * 0.5,
-                                pill_h * 0.58,
+                                pill_h * 0.55,
                                 [0.0, 0.0, 0.0],
-                                0.45 * exp * alpha,
+                                0.20 * exp * alpha,
                             );
-                            // Dense frosted acrylic surface (blocks sharp text/icons behind it cleanly)
+                            // Live nested frosted-glass blur of cover art, text, icons & visualizer behind the pill!
+                            self.surface.draw_frosted_region(pill_rc, pill_w * 0.5, scale, 9, exp * alpha);
+                            // Cohesive smoked-glass matching Fullscreen pill + subtle track accent tint
                             let base_col = if is_light {
-                                color(0.92, 0.93, 0.95, 0.97 * exp * alpha)
+                                color(0.95, 0.95, 0.97, 0.52 * exp * alpha)
                             } else {
-                                color(0.21, 0.22, 0.24, 0.97 * exp * alpha)
+                                color(
+                                    0.09 + acc[0] * 0.07,
+                                    0.09 + acc[1] * 0.07,
+                                    0.11 + acc[2] * 0.07,
+                                    0.48 * exp * alpha,
+                                )
                             };
                             if let Ok(bb) = rt.CreateSolidColorBrush(&base_col, None) {
                                 rt.FillRoundedRectangle(&pill_rr, &bb);
+                            }
+                            // Subtle frosted sheen
+                            if !is_light {
+                                if let Ok(veil) = rt.CreateSolidColorBrush(
+                                    &color(1.0, 1.0, 1.0, 0.05 * exp * alpha),
+                                    None,
+                                ) {
+                                    rt.FillRoundedRectangle(&pill_rr, &veil);
+                                }
                             }
                             if let Ok(pbr) = rt.CreateSolidColorBrush(
                                 &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.18 * exp * alpha),
@@ -1926,7 +2132,7 @@ impl ExpandedPlayerRenderer {
                                 let pct_str = format!("{}%", (vol * 100.0).round() as i32);
                                 let pw_str: Vec<u16> = pct_str.encode_utf16().collect();
                                 if let Ok(ptb) = rt.CreateSolidColorBrush(
-                                    &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.88 * exp * alpha),
+                                    &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.90 * exp * alpha),
                                     None,
                                 ) {
                                     rt.DrawText(
@@ -1934,9 +2140,9 @@ impl ExpandedPlayerRenderer {
                                         &self.artist_center_fmt,
                                         &D2D_RECT_F {
                                             left: pill_rc.left,
-                                            top: pill_t + 8.0,
+                                            top: pill_t + 12.0,
                                             right: pill_rc.right,
-                                            bottom: pill_t + 26.0,
+                                            bottom: pill_t + 30.0,
                                         },
                                         &ptb,
                                         Default::default(),
@@ -1944,8 +2150,8 @@ impl ExpandedPlayerRenderer {
                                     );
                                 }
                             }
-                            let tr_t = pill_t + 30.0;
-                            let tr_b = (icon_rc.top - 6.0).max(tr_t + 4.0);
+                            let tr_t = pill_t + 36.0;
+                            let tr_b = (icon_rc.top - 10.0).max(tr_t + 4.0);
                             let tr_w = 3.8f32;
                             if let Ok(tb) = rt.CreateSolidColorBrush(
                                 &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.20 * exp * alpha),
@@ -2185,11 +2391,32 @@ impl ExpandedPlayerRenderer {
                 let right_pad = if is_fs { 28.0 } else { 14.0 };
                 let act_sz = if is_fs { 36.0 } else { 28.0 };
 
+                // In Fullscreen, auto-hide top-right buttons (Settings + Close) and slide them down smoothly on top-right hover!
+                let top_reveal = if is_fs {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    let in_corner = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok() && {
+                        let lx = (pt.x - win_rect.left) as f32 / scale;
+                        let ly = (pt.y - win_rect.top) as f32 / scale;
+                        lx >= card_rect.right - 180.0 && ly <= card_rect.top + 110.0
+                    };
+                    let target = if in_corner || matches!(hover, PlayerHit::Close | PlayerHit::OpenSettings) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    self.fs_top_bar_reveal = lerp(self.fs_top_bar_reveal, target, (dt * 12.0).clamp(0.06, 0.45));
+                    self.fs_top_bar_reveal
+                } else {
+                    1.0
+                };
+                let slide_y = if is_fs { -(1.0 - top_reveal) * 28.0 } else { 0.0 };
+                let btn_a = alpha * top_reveal;
+
                 let close_r = D2D_RECT_F {
                     left: card_rect.right - right_pad - act_sz,
-                    top: card_rect.top + top_pad,
+                    top: card_rect.top + top_pad + slide_y,
                     right: card_rect.right - right_pad,
-                    bottom: card_rect.top + top_pad + act_sz,
+                    bottom: card_rect.top + top_pad + act_sz + slide_y,
                 };
                 // In Fullscreen, omit redundant Shrink button — only Sliders (Settings) + Close (✕)
                 let (fs_r, set_r) = if is_fs {
@@ -2217,48 +2444,52 @@ impl ExpandedPlayerRenderer {
                     };
                     (f, s)
                 };
-                zones.close = close_r;
-                zones.toggle_fs = fs_r;
-                zones.settings = set_r;
+                if top_reveal > 0.15 {
+                    zones.close = close_r;
+                    zones.toggle_fs = fs_r;
+                    zones.settings = set_r;
+                }
 
-                for (r, hit) in [
-                    (set_r, PlayerHit::OpenSettings),
-                    (fs_r, PlayerHit::ToggleFullscreen),
-                    (close_r, PlayerHit::Close),
-                ] {
-                    if r.right <= r.left {
-                        continue;
+                if top_reveal > 0.01 {
+                    for (r, hit) in [
+                        (set_r, PlayerHit::OpenSettings),
+                        (fs_r, PlayerHit::ToggleFullscreen),
+                        (close_r, PlayerHit::Close),
+                    ] {
+                        if r.right <= r.left {
+                            continue;
+                        }
+                        let hov = hover == hit;
+                        let bg_c = if hov && hit == PlayerHit::Close {
+                            color(0.92, 0.25, 0.32, 0.58 * btn_a)
+                        } else if hov {
+                            color(1.0, 1.0, 1.0, 0.16 * btn_a)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.07 * btn_a)
+                        };
+                        if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: r,
+                                    radiusX: act_sz * 0.5,
+                                    radiusY: act_sz * 0.5,
+                                },
+                                &b,
+                            );
+                        }
                     }
-                    let hov = hover == hit;
-                    let bg_c = if hov && hit == PlayerHit::Close {
-                        color(0.92, 0.25, 0.32, 0.58 * alpha)
-                    } else if hov {
-                        color(1.0, 1.0, 1.0, 0.16 * alpha)
-                    } else {
-                        color(1.0, 1.0, 1.0, 0.07 * alpha)
-                    };
-                    if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
-                        rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: r,
-                                radiusX: act_sz * 0.5,
-                                radiusY: act_sz * 0.5,
-                            },
-                            &b,
+                    icons.draw_sliders(rt, set_r, if is_fs { 17.0 } else { 14.5 }, color(1.0, 1.0, 1.0, 0.88 * btn_a));
+                    if !is_fs {
+                        icons.draw_fullscreen_toggle(
+                            rt,
+                            fs_r,
+                            14.0,
+                            false,
+                            color(1.0, 1.0, 1.0, 0.88 * btn_a),
                         );
                     }
+                    icons.draw_close(rt, close_r, if is_fs { 16.0 } else { 13.5 }, color(1.0, 1.0, 1.0, 0.88 * btn_a));
                 }
-                icons.draw_sliders(rt, set_r, if is_fs { 17.0 } else { 14.5 }, color(1.0, 1.0, 1.0, 0.88 * alpha));
-                if !is_fs {
-                    icons.draw_fullscreen_toggle(
-                        rt,
-                        fs_r,
-                        14.0,
-                        false,
-                        color(1.0, 1.0, 1.0, 0.88 * alpha),
-                    );
-                }
-                icons.draw_close(rt, close_r, if is_fs { 16.0 } else { 13.5 }, color(1.0, 1.0, 1.0, 0.88 * alpha));
 
                 // Screen-bottom full-width visualizer in Fullscreen mode
                 if is_fs
@@ -2427,10 +2658,45 @@ impl ExpandedPlayerRenderer {
                         0.60 * alpha,
                     );
 
-                    // Realistic GPU-rotated 512x512 vinyl record texture
+                    // Realistic 512x512 vinyl record texture with FIXED top-right light source (angle = 0.0)
+                    // so the anisotropic specular reflection stays locked to the top-right light while the disc spins!
                     if let Some(ref vbmp) = self.vinyl_bitmap {
-                        draw_rounded_bitmap(rt, vbmp, v_rect, v_rad, self.vinyl_angle, alpha);
+                        draw_rounded_bitmap(rt, vbmp, v_rect, v_rad, 0.0, alpha);
                     }
+                    // Subtle rotating groove micro-ticks so the vinyl rotation is physically felt under the fixed light
+                    {
+                        let rad_ang = self.vinyl_angle.to_radians();
+                        if let Ok(gb) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, 0.055 * alpha),
+                            None,
+                        ) {
+                            for k in 0..6 {
+                                let a = rad_ang + (k as f32) * (std::f32::consts::TAU / 6.0);
+                                let r_in = v_rad * (0.44 + (k % 3) as f32 * 0.14);
+                                let r_out = r_in + v_rad * 0.06;
+                                let p0 = D2D_POINT_2F {
+                                    x: v_cx + a.cos() * r_in,
+                                    y: v_cy + a.sin() * r_in,
+                                };
+                                let p1 = D2D_POINT_2F {
+                                    x: v_cx + a.cos() * r_out,
+                                    y: v_cy + a.sin() * r_out,
+                                };
+                                rt.DrawLine(p0, p1, &gb, 0.9, None);
+                            }
+                        }
+                    }
+                    // Fixed top-right directional specular light reflection clipped to the vinyl disc
+                    with_rounded_clip(factory, rt, v_rect, v_rad, || {
+                        draw_radial_glow(
+                            rt,
+                            v_cx + v_rad * 0.52,
+                            v_cy - v_rad * 0.52,
+                            v_rad * 0.72,
+                            [1.0, 1.0, 1.0],
+                            0.14 * alpha,
+                        );
+                    });
 
                     // Center spinning label with mini cover art
                     let lbl_r = v_rad * 0.34;
@@ -2523,7 +2789,10 @@ impl ExpandedPlayerRenderer {
                 }
 
                 let fs_show_spec = is_fs
-                    && matches!(cfg.fs_vis_mode, VisualizerMode::Mirrored | VisualizerMode::Bars);
+                    && matches!(
+                        cfg.fs_vis_mode,
+                        VisualizerMode::Mirrored | VisualizerMode::Bars | VisualizerMode::SilkWaves
+                    );
                 let fs_vis_h = cfg.fs_vis_height.clamp(28.0, 160.0);
                 let fs_right_h =
                     108.0 + if fs_show_spec { fs_vis_h + 18.0 } else { 12.0 } + 56.0 + 31.0;
@@ -2653,7 +2922,10 @@ impl ExpandedPlayerRenderer {
                 y += ah + if is_fs { 20.0 } else { 10.0 };
 
                 let show_below_vis = if is_fs {
-                    matches!(cfg.fs_vis_mode, VisualizerMode::Mirrored | VisualizerMode::Bars)
+                    matches!(
+                        cfg.fs_vis_mode,
+                        VisualizerMode::Mirrored | VisualizerMode::Bars | VisualizerMode::SilkWaves
+                    )
                 } else {
                     cfg.popup_vis_placement == PopupVisPlacement::BelowCover
                 };
@@ -2664,19 +2936,41 @@ impl ExpandedPlayerRenderer {
                         24.0
                     };
                     if is_fs {
-                        draw_fs_spectrum_waveform(
-                            rt,
-                            D2D_RECT_F {
-                                left: cx - content_w * 0.5,
+                        let vis_rect = D2D_RECT_F {
+                            left: cx - content_w * 0.5,
+                            top: y,
+                            right: cx + content_w * 0.5,
+                            bottom: y + vh,
+                        };
+                        if cfg.fs_vis_mode == VisualizerMode::SilkWaves {
+                            y += 14.0;
+                            let silk_rect = D2D_RECT_F {
+                                left: vis_rect.left,
                                 top: y,
-                                right: cx + content_w * 0.5,
+                                right: vis_rect.right,
                                 bottom: y + vh,
-                            },
-                            bars,
-                            acc,
-                            cfg.vis_opacity * alpha,
-                            cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
-                        );
+                            };
+                            draw_fs_silk_waves(
+                                factory,
+                                rt,
+                                silk_rect,
+                                bars,
+                                acc,
+                                cfg.vis_opacity.max(0.75) * alpha,
+                                cfg.vis_sensitivity * cfg.fs_vis_gain,
+                                self.wave_phase,
+                            );
+                            y += 14.0;
+                        } else {
+                            draw_fs_spectrum_waveform(
+                                rt,
+                                vis_rect,
+                                bars,
+                                acc,
+                                cfg.vis_opacity * alpha,
+                                cfg.vis_sensitivity * cfg.fs_vis_gain,
+                            );
+                        }
                     } else {
                         let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
                             VisualizerMode::Mirrored

@@ -78,6 +78,7 @@ pub struct LayeredSurface {
     mem_dc: HDC,
     dib: HBITMAP,
     old_bmp: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bits: *mut u8,
     width: i32,
     height: i32,
 }
@@ -115,6 +116,7 @@ impl LayeredSurface {
                 mem_dc,
                 dib: HBITMAP::default(),
                 old_bmp: Default::default(),
+                bits: std::ptr::null_mut(),
                 width: 0,
                 height: 0,
             })
@@ -172,6 +174,155 @@ impl LayeredSurface {
         }
     }
 
+    /// Real-time nested frosted-glass blur of whatever was already rendered inside `rect`!
+    pub unsafe fn draw_frosted_region(
+        &self,
+        rect: D2D_RECT_F,
+        radius: f32,
+        scale: f32,
+        blur_r: isize,
+        alpha: f32,
+    ) {
+        if self.bits.is_null() || self.width <= 0 || self.height <= 0 || alpha <= 0.01 {
+            return;
+        }
+        let _ = self.rt.Flush(None, None);
+
+        let x0 = ((rect.left * scale).floor() as i32).clamp(0, self.width - 1);
+        let y0 = ((rect.top * scale).floor() as i32).clamp(0, self.height - 1);
+        let x1 = ((rect.right * scale).ceil() as i32).clamp(x0 + 1, self.width);
+        let y1 = ((rect.bottom * scale).ceil() as i32).clamp(y0 + 1, self.height);
+        let rw = (x1 - x0) as usize;
+        let rh = (y1 - y0) as usize;
+        if rw < 2 || rh < 2 {
+            return;
+        }
+
+        let stride = self.width as usize;
+        let src = std::slice::from_raw_parts(self.bits as *const u8, stride * (self.height as usize) * 4);
+        let mut buf = vec![0u8; rw * rh * 4];
+        for y in 0..rh {
+            let sy = y0 as usize + y;
+            let s_off = (sy * stride + x0 as usize) * 4;
+            let d_off = y * rw * 4;
+            buf[d_off..d_off + rw * 4].copy_from_slice(&src[s_off..s_off + rw * 4]);
+        }
+
+        // Fast 2-pass separable box blur on premultiplied BGRA32
+        let r = blur_r.clamp(1, 16);
+        let div = (r * 2 + 1) as u32;
+        let mut tmp = vec![0u8; rw * rh * 4];
+        for _ in 0..2 {
+            for y in 0..rh {
+                let row = y * rw;
+                let (mut sb, mut sg, mut sr, mut sa) = (0u32, 0u32, 0u32, 0u32);
+                for k in -r..=r {
+                    let cx = k.clamp(0, rw as isize - 1) as usize;
+                    let i = (row + cx) * 4;
+                    sb += buf[i] as u32;
+                    sg += buf[i + 1] as u32;
+                    sr += buf[i + 2] as u32;
+                    sa += buf[i + 3] as u32;
+                }
+                for x in 0..rw {
+                    let di = (row + x) * 4;
+                    tmp[di] = (sb / div) as u8;
+                    tmp[di + 1] = (sg / div) as u8;
+                    tmp[di + 2] = (sr / div) as u8;
+                    tmp[di + 3] = (sa / div) as u8;
+                    let lx = (x as isize - r).clamp(0, rw as isize - 1) as usize;
+                    let rx = (x as isize + r + 1).clamp(0, rw as isize - 1) as usize;
+                    let li = (row + lx) * 4;
+                    let ri = (row + rx) * 4;
+                    sb = sb + buf[ri] as u32 - buf[li] as u32;
+                    sg = sg + buf[ri + 1] as u32 - buf[li + 1] as u32;
+                    sr = sr + buf[ri + 2] as u32 - buf[li + 2] as u32;
+                    sa = sa + buf[ri + 3] as u32 - buf[li + 3] as u32;
+                }
+            }
+            for x in 0..rw {
+                let (mut sb, mut sg, mut sr, mut sa) = (0u32, 0u32, 0u32, 0u32);
+                for k in -r..=r {
+                    let cy = k.clamp(0, rh as isize - 1) as usize;
+                    let i = (cy * rw + x) * 4;
+                    sb += tmp[i] as u32;
+                    sg += tmp[i + 1] as u32;
+                    sr += tmp[i + 2] as u32;
+                    sa += tmp[i + 3] as u32;
+                }
+                for y in 0..rh {
+                    let di = (y * rw + x) * 4;
+                    buf[di] = (sb / div) as u8;
+                    buf[di + 1] = (sg / div) as u8;
+                    buf[di + 2] = (sr / div) as u8;
+                    buf[di + 3] = (sa / div) as u8;
+                    let ty = (y as isize - r).clamp(0, rh as isize - 1) as usize;
+                    let by = (y as isize + r + 1).clamp(0, rh as isize - 1) as usize;
+                    let ti = (ty * rw + x) * 4;
+                    let bi = (by * rw + x) * 4;
+                    sb = sb + tmp[bi] as u32 - tmp[ti] as u32;
+                    sg = sg + tmp[bi + 1] as u32 - tmp[ti + 1] as u32;
+                    sr = sr + tmp[bi + 2] as u32 - tmp[ti + 2] as u32;
+                    sa = sa + tmp[bi + 3] as u32 - tmp[ti + 3] as u32;
+                }
+            }
+        }
+
+        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let Ok(bmp) = self.rt.CreateBitmap(
+            windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                width: rw as u32,
+                height: rh as u32,
+            },
+            Some(buf.as_ptr() as *const std::ffi::c_void),
+            (rw * 4) as u32,
+            &props,
+        ) else {
+            return;
+        };
+
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        if let Ok(geom) = self.d2d_factory.CreateRoundedRectangleGeometry(&rr) {
+            if let Ok(layer) = self.rt.CreateLayer(None) {
+                let lp = D2D1_LAYER_PARAMETERS {
+                    contentBounds: rect,
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geom.into())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: alpha.clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                };
+                self.rt.PushLayer(&lp, &layer);
+                let dst = D2D_RECT_F {
+                    left: x0 as f32 / scale,
+                    top: y0 as f32 / scale,
+                    right: x1 as f32 / scale,
+                    bottom: y1 as f32 / scale,
+                };
+                self.rt.DrawBitmap(
+                    &bmp,
+                    Some(&dst),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+                self.rt.PopLayer();
+            }
+        }
+    }
+
     pub fn decode_bitmap(&self, bytes: &[u8]) -> Option<ID2D1Bitmap> {
         unsafe {
             let stream = self.wic_factory.CreateStream().ok()?;
@@ -225,6 +376,7 @@ impl LayeredSurface {
                 };
                 self.old_bmp = SelectObject(self.mem_dc, hbmp);
                 self.dib = hbmp;
+                self.bits = bits as *mut u8;
                 self.width = pw;
                 self.height = ph;
             }
@@ -493,7 +645,7 @@ pub unsafe fn draw_visualizer(
                 );
             }
         }
-        VisualizerMode::Wave => {
+        VisualizerMode::Wave | VisualizerMode::SilkWaves => {
             let mut pts = [D2D_POINT_2F { x: 0.0, y: 0.0 }; NUM_BARS];
             for (i, &raw) in bars.iter().enumerate() {
                 let v = (raw * sensitivity).clamp(0.0, 1.0);
@@ -1105,6 +1257,38 @@ impl IslandRenderer {
 
         if !self.surface.begin(phys_w, phys_h, scale) {
             return;
+        }
+
+        // Clip rendering strictly to the current monitor's physical bounds so
+        // AroundCover glow / visualizers never bleed onto an adjacent monitor,
+        // while staying completely unclipped when moved away from the screen edge.
+        let mut monitor_clipped = false;
+        unsafe {
+            let mut wr = windows::Win32::Foundation::RECT::default();
+            if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut wr).is_ok() {
+                let hmon = windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                    hwnd,
+                    windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                );
+                let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO {
+                    cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if windows::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    let mr = mi.rcMonitor;
+                    let clip_rc = D2D_RECT_F {
+                        left: (mr.left - wr.left) as f32 / scale,
+                        top: (mr.top - wr.top) as f32 / scale,
+                        right: (mr.right - wr.left) as f32 / scale,
+                        bottom: (mr.bottom - wr.top) as f32 / scale,
+                    };
+                    self.surface.rt.PushAxisAlignedClip(
+                        &clip_rc,
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                    monitor_clipped = true;
+                }
+            }
         }
 
         let acc = self.smooth_accent;
@@ -2033,6 +2217,11 @@ impl IslandRenderer {
             }
         }
 
+        if monitor_clipped {
+            unsafe {
+                self.surface.rt.PopAxisAlignedClip();
+            }
+        }
         self.zones = zones;
         self.surface.end_and_present(hwnd);
     }
