@@ -37,9 +37,9 @@ pub const POPUP_WIN_DIP_W: i32 = 344;
 pub const POPUP_WIN_DIP_H: i32 = 556;
 
 pub fn popup_dip_height(cfg: &AppConfig, session_count: usize, has_vol: bool) -> i32 {
-    let mut h = 516;
-    if cfg.popup_show_volume && has_vol {
-        h += 38;
+    let mut h = 532;
+    if cfg.popup_volume_style == crate::config::PopupVolumeStyle::BarBottom && has_vol {
+        h += 28;
     }
     if session_count > 1 {
         h += 34;
@@ -65,6 +65,7 @@ pub enum PlayerHit {
     Next,
     Repeat,
     SeekBar,
+    VolumeIcon,
     VolumeBar,
     ToggleFullscreen,
     OpenSettings,
@@ -83,6 +84,7 @@ pub struct PlayerZones {
     pub next: D2D_RECT_F,
     pub repeat: D2D_RECT_F,
     pub seek_bar: D2D_RECT_F,
+    pub volume_icon: D2D_RECT_F,
     pub volume_bar: D2D_RECT_F,
     pub volume_track_l: f32,
     pub volume_track_r: f32,
@@ -98,6 +100,10 @@ impl PlayerZones {
     pub fn hit_test(&self, x: f32, y: f32, is_fs: bool) -> PlayerHit {
         if rect_contains(self.close, x, y) {
             PlayerHit::Close
+        } else if rect_contains(self.volume_icon, x, y) {
+            PlayerHit::VolumeIcon
+        } else if rect_contains(self.volume_bar, x, y) {
+            PlayerHit::VolumeBar
         } else if rect_contains(self.toggle_fs, x, y) {
             PlayerHit::ToggleFullscreen
         } else if rect_contains(self.settings, x, y) {
@@ -108,8 +114,6 @@ impl PlayerZones {
             PlayerHit::NextSession
         } else if rect_contains(self.seek_bar, x, y) {
             PlayerHit::SeekBar
-        } else if rect_contains(self.volume_bar, x, y) {
-            PlayerHit::VolumeBar
         } else if rect_contains(self.shuffle, x, y) {
             PlayerHit::Shuffle
         } else if rect_contains(self.prev, x, y) {
@@ -1852,42 +1856,35 @@ impl ExpandedPlayerRenderer {
                     }
                 }
 
-                // 5) Per-App Volume Control: Bottom Bar OR Compact Right Hover Button (slides UP!)
+                // 5) Per-App Volume Control: Bottom Bar OR Compact Right Hover Button (slides UP, matching Fullscreen style!)
                 if cfg.popup_volume_style == crate::config::PopupVolumeStyle::HoverButton {
                     if let Some(target_vol) = media.app_volume {
                         self.smooth_vol =
                             lerp(self.smooth_vol, target_vol.clamp(0.0, 1.0), (dt * 16.0).min(1.0));
                         let vol = self.smooth_vol;
-                        let v_cx = (next_r.right + 30.0).min(inner_r - 14.0);
+                        // Flush right-aligned with comfortable breathing room for 100% label
+                        let v_cx = inner_r - 16.0;
                         let icon_rc = D2D_RECT_F {
                             left: v_cx - 14.0,
                             top: ctrl_cy - 14.0,
                             right: v_cx + 14.0,
                             bottom: ctrl_cy + 14.0,
                         };
-                        let vol_open_target = if hover == PlayerHit::VolumeBar { 1.0 } else { 0.0 };
+                        let vol_open_target =
+                            if matches!(hover, PlayerHit::VolumeBar | PlayerHit::VolumeIcon) {
+                                1.0
+                            } else {
+                                0.0
+                            };
                         self.fs_vol_expand =
                             lerp(self.fs_vol_expand, vol_open_target, (dt * 14.0).clamp(0.06, 0.45));
                         let exp = self.fs_vol_expand;
 
-                        // Speaker icon (pure icon, no background pill, matching Fullscreen style)
-                        icons.draw_speaker(
-                            factory,
-                            rt,
-                            icon_rc,
-                            15.5,
-                            color(
-                                fg_rgb[0],
-                                fg_rgb[1],
-                                fg_rgb[2],
-                                (0.76 + 0.24 * exp) * alpha,
-                            ),
-                        );
-
+                        // Unified frosted pill expanding UPWARD from the speaker icon (1:1 Fullscreen look!)
                         if exp > 0.02 {
-                            let pill_w = 30.0f32;
-                            let pill_h = 104.0 * exp;
-                            let pill_b = icon_rc.top - 4.0;
+                            let pill_w = 44.0f32;
+                            let pill_b = icon_rc.bottom + 4.0;
+                            let pill_h = 36.0 + 142.0 * exp;
                             let pill_t = pill_b - pill_h;
                             let pill_rc = D2D_RECT_F {
                                 left: v_cx - pill_w * 0.5,
@@ -1895,41 +1892,63 @@ impl ExpandedPlayerRenderer {
                                 right: v_cx + pill_w * 0.5,
                                 bottom: pill_b,
                             };
-                            let pill_bg = if is_light {
-                                color(0.96, 0.96, 0.98, 0.96 * exp * alpha)
-                            } else {
-                                color(0.14, 0.14, 0.16, 0.96 * exp * alpha)
+                            let pill_rr = D2D1_ROUNDED_RECT {
+                                rect: pill_rc,
+                                radiusX: pill_w * 0.5,
+                                radiusY: pill_w * 0.5,
                             };
-                            if let Ok(pb) = rt.CreateSolidColorBrush(&pill_bg, None) {
-                                rt.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: pill_rc,
-                                        radiusX: pill_w * 0.5,
-                                        radiusY: pill_w * 0.5,
-                                    },
-                                    &pb,
-                                );
+                            // Soft elevation shadow behind pill so it floats cleanly above controls
+                            draw_radial_glow(
+                                rt,
+                                v_cx,
+                                (pill_t + pill_b) * 0.5,
+                                pill_h * 0.58,
+                                [0.0, 0.0, 0.0],
+                                0.45 * exp * alpha,
+                            );
+                            // Dense frosted acrylic surface (blocks sharp text/icons behind it cleanly)
+                            let base_col = if is_light {
+                                color(0.92, 0.93, 0.95, 0.97 * exp * alpha)
+                            } else {
+                                color(0.21, 0.22, 0.24, 0.97 * exp * alpha)
+                            };
+                            if let Ok(bb) = rt.CreateSolidColorBrush(&base_col, None) {
+                                rt.FillRoundedRectangle(&pill_rr, &bb);
                             }
                             if let Ok(pbr) = rt.CreateSolidColorBrush(
-                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * exp * alpha),
+                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.18 * exp * alpha),
                                 None,
                             ) {
-                                rt.DrawRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: pill_rc,
-                                        radiusX: pill_w * 0.5,
-                                        radiusY: pill_w * 0.5,
-                                    },
-                                    &pbr,
-                                    1.0,
-                                    None,
-                                );
+                                rt.DrawRoundedRectangle(&pill_rr, &pbr, 1.0, None);
                             }
-                            let tr_t = pill_t + 12.0;
-                            let tr_b = (pill_b - 12.0).max(tr_t + 4.0);
-                            let tr_w = 3.6f32;
+                            // Crisp Fullscreen-matching percentage label at top of unified pill
+                            if exp > 0.55 {
+                                let pct_str = format!("{}%", (vol * 100.0).round() as i32);
+                                let pw_str: Vec<u16> = pct_str.encode_utf16().collect();
+                                if let Ok(ptb) = rt.CreateSolidColorBrush(
+                                    &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.88 * exp * alpha),
+                                    None,
+                                ) {
+                                    rt.DrawText(
+                                        &pw_str,
+                                        &self.artist_center_fmt,
+                                        &D2D_RECT_F {
+                                            left: pill_rc.left,
+                                            top: pill_t + 8.0,
+                                            right: pill_rc.right,
+                                            bottom: pill_t + 26.0,
+                                        },
+                                        &ptb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                            }
+                            let tr_t = pill_t + 30.0;
+                            let tr_b = (icon_rc.top - 6.0).max(tr_t + 4.0);
+                            let tr_w = 3.8f32;
                             if let Ok(tb) = rt.CreateSolidColorBrush(
-                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.16 * exp * alpha),
+                                &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.20 * exp * alpha),
                                 None,
                             ) {
                                 rt.FillRoundedRectangle(
@@ -1979,8 +1998,8 @@ impl ExpandedPlayerRenderer {
                                 rt.FillEllipse(
                                     &D2D1_ELLIPSE {
                                         point: D2D_POINT_2F { x: v_cx, y: ky },
-                                        radiusX: 4.8,
-                                        radiusY: 4.8,
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
                                     },
                                     &kn,
                                 );
@@ -1992,14 +2011,43 @@ impl ExpandedPlayerRenderer {
                                 left: pill_rc.left - 4.0,
                                 top: pill_rc.top - 4.0,
                                 right: pill_rc.right + 4.0,
-                                bottom: icon_rc.bottom + 4.0,
+                                bottom: icon_rc.top,
                             };
                         } else {
                             zones.volume_vertical = true;
-                            zones.volume_track_t = icon_rc.top - 96.0;
+                            zones.volume_track_t = icon_rc.top - 110.0;
                             zones.volume_track_b = icon_rc.top - 16.0;
-                            zones.volume_bar = icon_rc;
+                            zones.volume_bar = D2D_RECT_F::default();
                         }
+
+                        // Speaker icon drawn ON TOP of the unified frosted pill
+                        let icon_col = color(
+                            fg_rgb[0],
+                            fg_rgb[1],
+                            fg_rgb[2],
+                            (0.76 + 0.24 * exp) * alpha,
+                        );
+                        if vol < 0.01 {
+                            icons.draw_speaker(
+                                factory,
+                                rt,
+                                icon_rc,
+                                15.5,
+                                color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.42 * alpha),
+                            );
+                            if let Ok(xb) = rt.CreateSolidColorBrush(&icon_col, None) {
+                                rt.DrawLine(
+                                    D2D_POINT_2F { x: v_cx - 7.0, y: ctrl_cy - 7.0 },
+                                    D2D_POINT_2F { x: v_cx + 7.0, y: ctrl_cy + 7.0 },
+                                    &xb,
+                                    1.6,
+                                    None,
+                                );
+                            }
+                        } else {
+                            icons.draw_speaker(factory, rt, icon_rc, 15.5, icon_col);
+                        }
+                        zones.volume_icon = icon_rc;
                     }
                 } else if cfg.popup_volume_style == crate::config::PopupVolumeStyle::BarBottom {
                     if let Some(target_vol) = media.app_volume {
@@ -2890,7 +2938,12 @@ impl ExpandedPlayerRenderer {
                 if is_fs && cfg.popup_show_volume {
                   if let Some(target_vol) = media.app_volume {
                     self.smooth_vol = lerp(self.smooth_vol, target_vol.clamp(0.0, 1.0), (dt * 16.0).min(1.0));
-                    let target_exp = if hover == PlayerHit::VolumeBar { 1.0f32 } else { 0.0f32 };
+                    let target_exp =
+                        if matches!(hover, PlayerHit::VolumeBar | PlayerHit::VolumeIcon) {
+                            1.0f32
+                        } else {
+                            0.0f32
+                        };
                     self.fs_vol_expand = lerp(self.fs_vol_expand, target_exp, (dt * 14.0).min(1.0));
                     let exp_t = self.fs_vol_expand.clamp(0.0, 1.0);
 
@@ -2948,18 +3001,39 @@ impl ExpandedPlayerRenderer {
                     }
 
                     let spk_x = pill_l + 10.0;
-                    icons.draw_speaker(
-                        factory,
-                        rt,
-                        D2D_RECT_F {
-                            left: spk_x,
-                            top: vy - 8.0,
-                            right: spk_x + 16.0,
-                            bottom: vy + 8.0,
-                        },
-                        16.0,
-                        color(0.86, 0.90, 0.96, (0.78 + 0.20 * exp_t) * alpha),
-                    );
+                    let spk_rc = D2D_RECT_F {
+                        left: spk_x,
+                        top: vy - 8.0,
+                        right: spk_x + 16.0,
+                        bottom: vy + 8.0,
+                    };
+                    zones.volume_icon = D2D_RECT_F {
+                        left: pill_l,
+                        top: vy - 18.0,
+                        right: pill_l + 32.0,
+                        bottom: vy + 18.0,
+                    };
+                    let spk_col = color(0.86, 0.90, 0.96, (0.78 + 0.20 * exp_t) * alpha);
+                    if cur_vol < 0.01 {
+                        icons.draw_speaker(
+                            factory,
+                            rt,
+                            spk_rc,
+                            16.0,
+                            color(0.86, 0.90, 0.96, 0.40 * alpha),
+                        );
+                        if let Ok(xb) = rt.CreateSolidColorBrush(&spk_col, None) {
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: spk_x + 1.0, y: vy - 7.0 },
+                                D2D_POINT_2F { x: spk_x + 15.0, y: vy + 7.0 },
+                                &xb,
+                                1.6,
+                                None,
+                            );
+                        }
+                    } else {
+                        icons.draw_speaker(factory, rt, spk_rc, 16.0, spk_col);
+                    }
 
                     let vis_a = ((exp_t - 0.14) / 0.86).clamp(0.0, 1.0) * alpha;
                     if vis_a > 0.01 {

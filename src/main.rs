@@ -153,6 +153,7 @@ struct AppState {
     idle_skip_counter: u8,
     cached_mon_count: usize,
     last_island_interact: Instant,
+    pre_mute_vol: f32,
 }
 
 thread_local! {
@@ -1452,6 +1453,23 @@ unsafe extern "system" fn island_wnd_proc(
                             app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_player
+                            && matches!(
+                                app.player_hover,
+                                PlayerHit::VolumeIcon | PlayerHit::VolumeBar
+                            )
+                        {
+                            let snap = app.media.snapshot();
+                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let step = if delta > 0 { 0.02 } else { -0.02 };
+                            let nv = (cur + step).clamp(0.0, 1.0);
+                            app.media.send(MediaCommand::SetVolume(nv));
+                            if !snap.source_display_name.is_empty() {
+                                app.cfg
+                                    .saved_app_volumes
+                                    .insert(snap.source_display_name, nv);
+                                let _ = app.cfg.save();
+                            }
                         } else if hwnd == app.hwnd_island
                             && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
@@ -1700,6 +1718,23 @@ unsafe extern "system" fn player_wnd_proc(
                             app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_player
+                            && matches!(
+                                app.player_hover,
+                                PlayerHit::VolumeIcon | PlayerHit::VolumeBar
+                            )
+                        {
+                            let snap = app.media.snapshot();
+                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let step = if delta > 0 { 0.02 } else { -0.02 };
+                            let nv = (cur + step).clamp(0.0, 1.0);
+                            app.media.send(MediaCommand::SetVolume(nv));
+                            if !snap.source_display_name.is_empty() {
+                                app.cfg
+                                    .saved_app_volumes
+                                    .insert(snap.source_display_name, nv);
+                                let _ = app.cfg.save();
+                            }
                         } else if hwnd == app.hwnd_island
                             && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
@@ -1759,6 +1794,23 @@ unsafe extern "system" fn player_wnd_proc(
                 match app.player_renderer.zones.hit_test(x, y, is_fs) {
                     PlayerHit::PrevSession => app.media.send(MediaCommand::PrevSession),
                     PlayerHit::NextSession => app.media.send(MediaCommand::NextSession),
+                    PlayerHit::VolumeIcon => {
+                        let snap = app.media.snapshot();
+                        let cur = snap.app_volume.unwrap_or(1.0);
+                        let next_v = if cur > 0.01 {
+                            app.pre_mute_vol = cur;
+                            0.0
+                        } else {
+                            app.pre_mute_vol.max(0.15)
+                        };
+                        app.media.send(MediaCommand::SetVolume(next_v));
+                        if !snap.source_display_name.is_empty() {
+                            app.cfg
+                                .saved_app_volumes
+                                .insert(snap.source_display_name, next_v);
+                            let _ = app.cfg.save();
+                        }
+                    }
                     PlayerHit::Close | PlayerHit::OutsideCard => {
                         next_mode = Some((app.hwnd_island, PlayerMode::Hidden));
                     }
@@ -2000,6 +2052,23 @@ unsafe extern "system" fn studio_wnd_proc(
                             app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_player
+                            && matches!(
+                                app.player_hover,
+                                PlayerHit::VolumeIcon | PlayerHit::VolumeBar
+                            )
+                        {
+                            let snap = app.media.snapshot();
+                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let step = if delta > 0 { 0.02 } else { -0.02 };
+                            let nv = (cur + step).clamp(0.0, 1.0);
+                            app.media.send(MediaCommand::SetVolume(nv));
+                            if !snap.source_display_name.is_empty() {
+                                app.cfg
+                                    .saved_app_volumes
+                                    .insert(snap.source_display_name, nv);
+                                let _ = app.cfg.save();
+                            }
                         } else if hwnd == app.hwnd_island
                             && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
@@ -2700,6 +2769,23 @@ unsafe extern "system" fn menu_wnd_proc(
                             app.studio_renderer.scroll_y = (app.studio_renderer.scroll_y + step)
                                 .clamp(0.0, app.studio_renderer.max_scroll.max(0.0));
                             app.studio_renderer.open_select = None;
+                        } else if hwnd == app.hwnd_player
+                            && matches!(
+                                app.player_hover,
+                                PlayerHit::VolumeIcon | PlayerHit::VolumeBar
+                            )
+                        {
+                            let snap = app.media.snapshot();
+                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let step = if delta > 0 { 0.02 } else { -0.02 };
+                            let nv = (cur + step).clamp(0.0, 1.0);
+                            app.media.send(MediaCommand::SetVolume(nv));
+                            if !snap.source_display_name.is_empty() {
+                                app.cfg
+                                    .saved_app_volumes
+                                    .insert(snap.source_display_name, nv);
+                                let _ = app.cfg.save();
+                            }
                         } else if hwnd == app.hwnd_island
                             && app.cfg.wheel_switch_track
                             && app.last_wheel_time.elapsed().as_millis() >= 250
@@ -2964,6 +3050,7 @@ fn main() {
                 idle_skip_counter: 0,
                 cached_mon_count: 0,
                 last_island_interact: Instant::now(),
+                pre_mute_vol: 0.5,
             });
         });
 

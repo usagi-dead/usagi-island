@@ -648,7 +648,7 @@ impl Default for AppConfig {
             monitor_index: 1,
             position_mode: PositionMode::Anchor,
             anchor: AnchorEdge::BottomLeft,
-            offset_x: 2,
+            offset_x: 0,
             offset_y: 2,
             free_x: 64,
             free_y: 1020,
@@ -804,10 +804,11 @@ impl AppConfig {
                 self.dynamic_cover_tint = true;
                 self.marquee_titles = true;
                 self.light_theme = false;
-                self.popup_blur = true;
+                self.popup_blur = false;
                 self.popup_border = true;
                 self.popup_fluent_card = true;
                 self.popup_anim_dir = PopupAnimDir::FromBottom;
+                self.popup_volume_style = PopupVolumeStyle::HoverButton;
                 self.cover_click_play_pause = true;
                 self.hide_when_no_media = true;
                 self.hover_controls = true;
@@ -820,6 +821,9 @@ impl AppConfig {
                 self.popup_vis_mode = VisualizerMode::Wave;
                 self.popup_vis_height = 120.0;
                 self.vis_sensitivity = 1.51;
+                self.mini_vis_gain = 1.50;
+                self.popup_vis_gain = 1.50;
+                self.fs_vis_gain = 1.0;
                 self.vis_smoothing = 0.94;
                 self.vis_low_freq = 0.02;
                 self.vis_high_freq = 0.89;
