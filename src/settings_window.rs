@@ -14,7 +14,7 @@ use crate::config::{
     AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsCoverStyle, FsVisPlacement,
     FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement,
     PopupVolumeStyle, PositionMode, ProgressBarStyle, TaskbarVisPlacement, VinylMode,
-    VisDirection, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
+    VisDirection, VisFreqPreset, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
 };
 use crate::render::{color, rect_contains, LayeredSurface};
 use crate::updater::UpdateStatus;
@@ -81,6 +81,8 @@ pub enum StudioControl {
     PopupVisMode(VisualizerMode),
     PopupVisDir(VisDirection),
     VisDir(VisDirection),
+    SetVisFreqPreset(VisFreqPreset),
+    ToggleVisCaptureActiveOnly,
     AnimProfile(AnimationProfile),
     FsLayout(FullscreenLayout),
     SetFsCoverStyle(FsCoverStyle),
@@ -2069,6 +2071,32 @@ impl SettingsStudioRenderer {
                 3 => {
                     // ==================== TAB 3: ЗВУК И АНИМАЦИЯ ====================
                     draw_sec(&mut y, "Общие параметры аудио-анализатора");
+                    draw_toggle_card(
+                        &mut y,
+                        "Захватывать только активный плеер",
+                        "Визуализатор слушает только музыку (без Discord, игр и системных звуков)",
+                        cfg.vis_capture_active_only,
+                        StudioControl::ToggleVisCaptureActiveOnly,
+                        &mut self.controls,
+                    );
+                    draw_select_card(
+                        &mut y,
+                        33,
+                        "На что реагирует визуализатор",
+                        "Готовые частотные пресеты: мощный удар на дропах и басах, ритм, вокал или весь спектр",
+                        cfg.vis_freq_preset.label(),
+                        VisFreqPreset::ALL
+                            .iter()
+                            .map(|&p| {
+                                (
+                                    p.label(),
+                                    cfg.vis_freq_preset == p,
+                                    StudioControl::SetVisFreqPreset(p),
+                                )
+                            })
+                            .collect(),
+                        &mut self.controls,
+                    );
                     draw_slider_card(
                         &mut y,
                         "Чувствительность к звуку",
@@ -3245,9 +3273,11 @@ pub fn apply_slider_ratio(cfg: &mut AppConfig, id: SliderId, ratio: f32) {
         SliderId::FsVisGain => cfg.fs_vis_gain = 0.3 + r * 2.7,
         SliderId::VisLowFreq => {
             cfg.vis_low_freq = (r * 0.45).min(cfg.vis_high_freq - 0.10).max(0.0);
+            cfg.vis_freq_preset = VisFreqPreset::Custom;
         }
         SliderId::VisHighFreq => {
             cfg.vis_high_freq = (0.20 + r * 0.80).max(cfg.vis_low_freq + 0.10).min(1.0);
+            cfg.vis_freq_preset = VisFreqPreset::Custom;
         }
         SliderId::VisSmoothing => cfg.vis_smoothing = r * 0.92,
         SliderId::PopupVisHeight => cfg.popup_vis_height = (16.0 + r * 104.0).round(),

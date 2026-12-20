@@ -507,6 +507,36 @@ impl FsCoverStyle {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum VisFreqPreset {
+    BassDrops,
+    BeatPunch,
+    VocalMid,
+    Balanced,
+    Custom,
+}
+
+impl VisFreqPreset {
+    pub const ALL: [VisFreqPreset; 5] = [
+        VisFreqPreset::BassDrops,
+        VisFreqPreset::BeatPunch,
+        VisFreqPreset::VocalMid,
+        VisFreqPreset::Balanced,
+        VisFreqPreset::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VisFreqPreset::BassDrops => "Бас и дропы (Bass / Drops)",
+            VisFreqPreset::BeatPunch => "Ритм и бит (Beat Punch)",
+            VisFreqPreset::VocalMid => "Вокал и мелодия (Vocal)",
+            VisFreqPreset::Balanced => "Весь спектр (Balanced)",
+            VisFreqPreset::Custom => "Свой (вручную)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum PopupVolumeStyle {
     BarBottom,
     HoverButton,
@@ -610,6 +640,8 @@ pub struct AppConfig {
     pub vis_smoothing: f32,
     pub vis_low_freq: f32,
     pub vis_high_freq: f32,
+    pub vis_freq_preset: VisFreqPreset,
+    pub vis_capture_active_only: bool,
     pub enable_vpn: bool,
     pub vpn_green_bg: bool,
 
@@ -719,6 +751,8 @@ impl Default for AppConfig {
             vis_smoothing: 0.75,
             vis_low_freq: 0.02,
             vis_high_freq: 0.65,
+            vis_freq_preset: VisFreqPreset::Balanced,
+            vis_capture_active_only: true,
             enable_vpn: true,
             vpn_green_bg: true,
 
@@ -779,6 +813,37 @@ impl AppConfig {
         self.height + 8
     }
 
+    pub fn apply_vis_freq_preset(&mut self, p: VisFreqPreset) {
+        self.vis_freq_preset = p;
+        match p {
+            VisFreqPreset::BassDrops => {
+                self.vis_low_freq = 0.01;
+                self.vis_high_freq = 0.28;
+                self.vis_smoothing = 0.52;
+                self.vis_sensitivity = 1.95;
+            }
+            VisFreqPreset::BeatPunch => {
+                self.vis_low_freq = 0.02;
+                self.vis_high_freq = 0.45;
+                self.vis_smoothing = 0.64;
+                self.vis_sensitivity = 1.68;
+            }
+            VisFreqPreset::VocalMid => {
+                self.vis_low_freq = 0.14;
+                self.vis_high_freq = 0.68;
+                self.vis_smoothing = 0.72;
+                self.vis_sensitivity = 1.55;
+            }
+            VisFreqPreset::Balanced => {
+                self.vis_low_freq = 0.02;
+                self.vis_high_freq = 0.88;
+                self.vis_smoothing = 0.78;
+                self.vis_sensitivity = 1.45;
+            }
+            VisFreqPreset::Custom => {}
+        }
+    }
+
     pub fn apply_preset(&mut self, style: VisualStyle) {
         self.style = style;
         match style {
@@ -808,7 +873,7 @@ impl AppConfig {
                 self.popup_border = true;
                 self.popup_fluent_card = true;
                 self.popup_anim_dir = PopupAnimDir::FromBottom;
-                self.popup_volume_style = PopupVolumeStyle::HoverButton;
+                self.popup_volume_style = PopupVolumeStyle::BarBottom;
                 self.cover_click_play_pause = true;
                 self.hide_when_no_media = true;
                 self.hover_controls = true;
@@ -820,13 +885,15 @@ impl AppConfig {
                 self.popup_vis_placement = PopupVisPlacement::InsideFluentCard;
                 self.popup_vis_mode = VisualizerMode::Wave;
                 self.popup_vis_height = 120.0;
-                self.vis_sensitivity = 1.51;
-                self.mini_vis_gain = 1.50;
+                self.vis_sensitivity = 1.68;
+                self.mini_vis_gain = 2.00;
                 self.popup_vis_gain = 1.50;
                 self.fs_vis_gain = 1.0;
-                self.vis_smoothing = 0.94;
+                self.vis_smoothing = 0.64;
                 self.vis_low_freq = 0.02;
-                self.vis_high_freq = 0.89;
+                self.vis_high_freq = 0.45;
+                self.vis_freq_preset = VisFreqPreset::BeatPunch;
+                self.vis_capture_active_only = true;
                 self.fs_layout = FullscreenLayout::SplitWide;
                 self.fs_cover_style = FsCoverStyle::VinylSleeve;
                 self.fs_cover_size = 460;

@@ -1,6 +1,6 @@
 [package]
 name = "usagi-island"
-version = "1.2.6"
+version = "1.2.7"
 edition = "2021"
 description = "Standalone Immersive Media & VPN Island for Windows 11 / RustyFiles"
 authors = ["usagi"]
@@ -8,10 +8,12 @@ authors = ["usagi"]
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+windows-core = "0.58"
 
 [dependencies.windows]
 version = "0.58"
 features = [
+    "implement",
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
@@ -34,6 +36,7 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",

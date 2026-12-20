@@ -2063,18 +2063,44 @@ impl ExpandedPlayerRenderer {
                                 right: vr,
                                 bottom: vy + 10.0,
                             };
-                            icons.draw_speaker(
-                                factory,
-                                rt,
-                                D2D_RECT_F {
-                                    left: inner_l,
-                                    top: vy - 8.0,
-                                    right: inner_l + 16.0,
-                                    bottom: vy + 8.0,
-                                },
-                                15.0,
-                                color(fg_muted[0], fg_muted[1], fg_muted[2], 0.85 * alpha),
+                            let spk_rc = D2D_RECT_F {
+                                left: inner_l,
+                                top: vy - 8.0,
+                                right: inner_l + 16.0,
+                                bottom: vy + 8.0,
+                            };
+                            zones.volume_icon = D2D_RECT_F {
+                                left: inner_l - 4.0,
+                                top: vy - 12.0,
+                                right: inner_l + 22.0,
+                                bottom: vy + 12.0,
+                            };
+                            let spk_col = color(
+                                fg_muted[0],
+                                fg_muted[1],
+                                fg_muted[2],
+                                (if hover == PlayerHit::VolumeIcon { 1.0 } else { 0.85 }) * alpha,
                             );
+                            if vol < 0.01 {
+                                icons.draw_speaker(
+                                    factory,
+                                    rt,
+                                    spk_rc,
+                                    15.0,
+                                    color(fg_muted[0], fg_muted[1], fg_muted[2], 0.42 * alpha),
+                                );
+                                if let Ok(xb) = rt.CreateSolidColorBrush(&spk_col, None) {
+                                    rt.DrawLine(
+                                        D2D_POINT_2F { x: inner_l + 1.0, y: vy - 7.0 },
+                                        D2D_POINT_2F { x: inner_l + 15.0, y: vy + 7.0 },
+                                        &xb,
+                                        1.6,
+                                        None,
+                                    );
+                                }
+                            } else {
+                                icons.draw_speaker(factory, rt, spk_rc, 15.0, spk_col);
+                            }
                             if let Ok(vtb) = rt.CreateSolidColorBrush(
                                 &color(fg_muted[0], fg_muted[1], fg_muted[2], 0.85 * alpha),
                                 None,

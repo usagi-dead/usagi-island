@@ -1091,6 +1091,8 @@ fn render_tick() {
             && (!app.hidden_by_fs || app.player_mode == PlayerMode::Fullscreen);
         app.vis
             .set_tuning(app.cfg.vis_smoothing, app.cfg.vis_low_freq, app.cfg.vis_high_freq);
+        app.vis
+            .set_capture_target(app.cfg.vis_capture_active_only, &media.source_app_id);
         app.vis.set_active(vis_needed);
         let bars = app.vis.snapshot();
 
@@ -2206,6 +2208,14 @@ unsafe extern "system" fn studio_wnd_proc(
                     }
                     StudioControl::VisDir(vd) => {
                         app.cfg.vis_direction = vd;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetVisFreqPreset(p) => {
+                        app.cfg.apply_vis_freq_preset(p);
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleVisCaptureActiveOnly => {
+                        app.cfg.vis_capture_active_only = !app.cfg.vis_capture_active_only;
                         let _ = app.cfg.save();
                     }
                     StudioControl::TaskbarVis(tp) => {

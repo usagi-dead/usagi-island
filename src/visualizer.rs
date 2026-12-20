@@ -1,17 +1,26 @@
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use windows::core::{implement, IUnknown, Interface, PROPVARIANT};
+use windows::Win32::Foundation::{E_FAIL, E_POINTER};
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
+    eConsole, eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IAgileObject,
+    IAgileObject_Impl, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Variant::VT_BLOB;
 
 pub const NUM_BARS: usize = 16;
 const FFT_SIZE: usize = 256;
@@ -51,10 +60,54 @@ impl VisTuning {
     }
 }
 
+#[derive(Clone)]
+pub struct CaptureTarget {
+    active_only: Arc<AtomicBool>,
+    app_id: Arc<Mutex<String>>,
+    generation: Arc<AtomicU32>,
+}
+
+impl CaptureTarget {
+    fn new() -> Self {
+        Self {
+            active_only: Arc::new(AtomicBool::new(true)),
+            app_id: Arc::new(Mutex::new(String::new())),
+            generation: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub fn set(&self, active_only: bool, app_id: &str) {
+        let prev_mode = self.active_only.swap(active_only, Ordering::Relaxed);
+        let mut changed = prev_mode != active_only;
+        if let Ok(mut guard) = self.app_id.lock() {
+            if guard.as_str() != app_id {
+                guard.clear();
+                guard.push_str(app_id);
+                changed = true;
+            }
+        }
+        if changed {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn snapshot(&self) -> (u32, bool, String) {
+        let gen = self.generation.load(Ordering::Relaxed);
+        let active_only = self.active_only.load(Ordering::Relaxed);
+        let app_id = self.app_id.lock().map(|g| g.clone()).unwrap_or_default();
+        (gen, active_only, app_id)
+    }
+
+    fn generation(&self) -> u32 {
+        self.generation.load(Ordering::Relaxed)
+    }
+}
+
 pub struct AudioVisualizer {
     pub bars: Arc<Mutex<[f32; NUM_BARS]>>,
     pub active: Arc<AtomicBool>,
     pub tuning: VisTuning,
+    pub target: CaptureTarget,
 }
 
 impl AudioVisualizer {
@@ -62,16 +115,18 @@ impl AudioVisualizer {
         let bars = Arc::new(Mutex::new([0.0f32; NUM_BARS]));
         let active = Arc::new(AtomicBool::new(false));
         let tuning = VisTuning::new();
+        let target = CaptureTarget::new();
 
         let bars_bg = Arc::clone(&bars);
         let active_bg = Arc::clone(&active);
         let tuning_bg = tuning.clone();
+        let target_bg = target.clone();
 
         thread::spawn(move || {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            visualizer_loop(bars_bg, active_bg, tuning_bg);
+            visualizer_loop(bars_bg, active_bg, tuning_bg, target_bg);
             unsafe {
                 CoUninitialize();
             }
@@ -81,6 +136,7 @@ impl AudioVisualizer {
             bars,
             active,
             tuning,
+            target,
         }
     }
 
@@ -92,12 +148,21 @@ impl AudioVisualizer {
         self.tuning.set(smoothing, low_freq, high_freq);
     }
 
+    pub fn set_capture_target(&self, active_only: bool, app_id: &str) {
+        self.target.set(active_only, app_id);
+    }
+
     pub fn snapshot(&self) -> [f32; NUM_BARS] {
         self.bars.lock().map(|g| *g).unwrap_or([0.0; NUM_BARS])
     }
 }
 
-fn visualizer_loop(bars: Arc<Mutex<[f32; NUM_BARS]>>, active: Arc<AtomicBool>, tuning: VisTuning) {
+fn visualizer_loop(
+    bars: Arc<Mutex<[f32; NUM_BARS]>>,
+    active: Arc<AtomicBool>,
+    tuning: VisTuning,
+    target: CaptureTarget,
+) {
     let mut smooth = [0.0f32; NUM_BARS];
 
     loop {
@@ -118,8 +183,95 @@ fn visualizer_loop(bars: Arc<Mutex<[f32; NUM_BARS]>>, active: Arc<AtomicBool>, t
             continue;
         }
 
-        if let Err(_) = run_wasapi_session(&bars, &active, &tuning, &mut smooth) {
+        if let Err(_) = run_wasapi_session(&bars, &active, &tuning, &target, &mut smooth) {
             thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct LoopbackCompletionHandler {
+    tx: Mutex<Option<mpsc::Sender<windows::core::Result<IAudioClient>>>>,
+}
+
+impl IAgileObject_Impl for LoopbackCompletionHandler_Impl {}
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for LoopbackCompletionHandler_Impl {
+    fn ActivateCompleted(
+        &self,
+        activateoperation: Option<&IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let res = unsafe {
+            if let Some(op) = activateoperation {
+                let mut hr = windows::core::HRESULT(0);
+                let mut unk: Option<IUnknown> = None;
+                op.GetActivateResult(&mut hr, &mut unk).and_then(|_| {
+                    hr.ok()?;
+                    unk.ok_or_else(|| windows::core::Error::from(E_FAIL))?
+                        .cast::<IAudioClient>()
+                })
+            } else {
+                Err(windows::core::Error::from(E_POINTER))
+            }
+        };
+        if let Ok(mut guard) = self.tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(res);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn activate_process_loopback(pid: u32) -> windows::core::Result<IAudioClient> {
+    unsafe {
+        let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+
+        #[repr(C)]
+        struct RawBlobPropVariant {
+            vt: u16,
+            w_reserved1: u16,
+            w_reserved2: u16,
+            w_reserved3: u16,
+            cb_size: u32,
+            _pad: u32,
+            p_blob_data: *mut u8,
+        }
+
+        let raw_pv = RawBlobPropVariant {
+            vt: VT_BLOB.0,
+            w_reserved1: 0,
+            w_reserved2: 0,
+            w_reserved3: 0,
+            cb_size: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+            _pad: 0,
+            p_blob_data: &mut params as *mut _ as *mut u8,
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = LoopbackCompletionHandler {
+            tx: Mutex::new(Some(tx)),
+        }
+        .into();
+
+        let _op = ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(&raw_pv as *const RawBlobPropVariant as *const PROPVARIANT),
+            &handler,
+        )?;
+
+        match rx.recv_timeout(Duration::from_millis(1500)) {
+            Ok(res) => res,
+            Err(_) => Err(windows::core::Error::from(E_FAIL)),
         }
     }
 }
@@ -128,40 +280,145 @@ fn run_wasapi_session(
     bars: &Arc<Mutex<[f32; NUM_BARS]>>,
     active: &Arc<AtomicBool>,
     tuning: &VisTuning,
+    target: &CaptureTarget,
     smooth: &mut [f32; NUM_BARS],
 ) -> windows::core::Result<()> {
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let (start_gen, active_only, app_id) = target.snapshot();
+        let desired_pid = if active_only && !app_id.is_empty() {
+            crate::volume::find_active_app_pid(&app_id)
+        } else {
+            None
+        };
 
-        let mix_fmt_ptr: *mut WAVEFORMATEX = audio_client.GetMixFormat()?;
-        if mix_fmt_ptr.is_null() {
-            return Ok(());
+        let mut captured_pid: Option<u32> = None;
+        let audio_client: IAudioClient;
+        let channels: usize;
+        let bits: u16;
+        let format_tag: u16;
+
+        if let Some(pid) = desired_pid {
+            if let Ok(client) = activate_process_loopback(pid) {
+                let wfx = WAVEFORMATEX {
+                    wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
+                    nChannels: 2,
+                    nSamplesPerSec: 48_000,
+                    nAvgBytesPerSec: 48_000 * 2 * 4,
+                    nBlockAlign: 8,
+                    wBitsPerSample: 32,
+                    cbSize: 0,
+                };
+                if client
+                    .Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK
+                            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                        200_000,
+                        0,
+                        &wfx,
+                        None,
+                    )
+                    .is_ok()
+                {
+                    audio_client = client;
+                    channels = 2;
+                    bits = 32;
+                    format_tag = 3;
+                    captured_pid = Some(pid);
+                } else {
+                    // Fallback to system loopback below
+                    let enumerator: IMMDeviceEnumerator =
+                        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                    audio_client = device.Activate(CLSCTX_ALL, None)?;
+                    let mix_fmt_ptr: *mut WAVEFORMATEX = audio_client.GetMixFormat()?;
+                    if mix_fmt_ptr.is_null() {
+                        return Ok(());
+                    }
+                    channels = (*mix_fmt_ptr).nChannels.max(1) as usize;
+                    bits = (*mix_fmt_ptr).wBitsPerSample;
+                    format_tag = (*mix_fmt_ptr).wFormatTag;
+                    let init_res = audio_client.Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_LOOPBACK,
+                        200_000,
+                        0,
+                        mix_fmt_ptr,
+                        None,
+                    );
+                    CoTaskMemFree(Some(mix_fmt_ptr as *const _));
+                    init_res?;
+                }
+            } else {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                audio_client = device.Activate(CLSCTX_ALL, None)?;
+                let mix_fmt_ptr: *mut WAVEFORMATEX = audio_client.GetMixFormat()?;
+                if mix_fmt_ptr.is_null() {
+                    return Ok(());
+                }
+                channels = (*mix_fmt_ptr).nChannels.max(1) as usize;
+                bits = (*mix_fmt_ptr).wBitsPerSample;
+                format_tag = (*mix_fmt_ptr).wFormatTag;
+                let init_res = audio_client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    200_000,
+                    0,
+                    mix_fmt_ptr,
+                    None,
+                );
+                CoTaskMemFree(Some(mix_fmt_ptr as *const _));
+                init_res?;
+            }
+        } else {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            audio_client = device.Activate(CLSCTX_ALL, None)?;
+
+            let mix_fmt_ptr: *mut WAVEFORMATEX = audio_client.GetMixFormat()?;
+            if mix_fmt_ptr.is_null() {
+                return Ok(());
+            }
+            channels = (*mix_fmt_ptr).nChannels.max(1) as usize;
+            bits = (*mix_fmt_ptr).wBitsPerSample;
+            format_tag = (*mix_fmt_ptr).wFormatTag;
+
+            let init_res = audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                200_000, // 20ms buffer
+                0,
+                mix_fmt_ptr,
+                None,
+            );
+            CoTaskMemFree(Some(mix_fmt_ptr as *const _));
+            init_res?;
         }
-        let channels = (*mix_fmt_ptr).nChannels.max(1) as usize;
-        let bits = (*mix_fmt_ptr).wBitsPerSample;
-        let format_tag = (*mix_fmt_ptr).wFormatTag;
-
-        let init_res = audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK,
-            200_000, // 20ms buffer
-            0,
-            mix_fmt_ptr,
-            None,
-        );
-        CoTaskMemFree(Some(mix_fmt_ptr as *const _));
-        init_res?;
 
         let capture: IAudioCaptureClient = audio_client.GetService()?;
         audio_client.Start()?;
 
         let mut ring = [0.0f32; FFT_SIZE];
         let mut ring_pos = 0usize;
+        let mut pid_retry_ticks = 0u32;
 
         while active.load(Ordering::Relaxed) {
+            if target.generation() != start_gen {
+                break;
+            }
+            if active_only && captured_pid.is_none() && !app_id.is_empty() {
+                pid_retry_ticks += 1;
+                if pid_retry_ticks >= 90 {
+                    pid_retry_ticks = 0;
+                    if crate::volume::find_active_app_pid(&app_id).is_some() {
+                        break;
+                    }
+                }
+            }
             thread::sleep(Duration::from_millis(16));
 
             let mut got_samples = false;

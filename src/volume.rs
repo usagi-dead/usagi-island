@@ -120,3 +120,51 @@ pub fn query_or_set_app_volume(source_app_id: &str, set_vol: Option<f32>) -> Opt
         active_vol.or(fallback_vol)
     }
 }
+
+/// Finds the active audio session PID for the given SMTC `source_app_id`.
+/// Prefers sessions in `AudioSessionStateActive`, falling back to the first matching session.
+pub fn find_active_app_pid(source_app_id: &str) -> Option<u32> {
+    if source_app_id.is_empty() {
+        return None;
+    }
+    unsafe {
+        let enumerator: IMMDeviceEnumerator = CACHED_ENUM.with(|cell| {
+            let mut opt = cell.borrow_mut();
+            if opt.is_none() {
+                *opt = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+            }
+            opt.clone()
+        })?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let mgr: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
+        let list = mgr.GetSessionEnumerator().ok()?;
+        let count = list.GetCount().ok()?;
+
+        let mut active_pid: Option<u32> = None;
+        let mut fallback_pid: Option<u32> = None;
+        for i in 0..count {
+            let Ok(ctrl) = list.GetSession(i) else { continue };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let pid = ctrl2.GetProcessId().unwrap_or(0);
+            if pid == 0 {
+                continue;
+            }
+            let pname = process_name_for_pid(pid);
+            if app_matches_process(source_app_id, &pname) {
+                let is_active = ctrl
+                    .GetState()
+                    .map(|st| st == windows::Win32::Media::Audio::AudioSessionStateActive)
+                    .unwrap_or(false);
+                if is_active {
+                    active_pid = Some(pid);
+                    break;
+                } else if fallback_pid.is_none() {
+                    fallback_pid = Some(pid);
+                }
+            }
+        }
+        active_pid.or(fallback_pid)
+    }
+}
