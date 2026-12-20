@@ -2301,6 +2301,10 @@ unsafe extern "system" fn studio_wnd_proc(
                         let _ = app.cfg.save();
                         apply_autostart_registry(app.cfg.autostart);
                     }
+                    StudioControl::ToggleGpuAcceleration => {
+                        app.cfg.gpu_acceleration = !app.cfg.gpu_acceleration;
+                        let _ = app.cfg.save();
+                    }
                     StudioControl::TogglePopupVolume => {
                         app.cfg.popup_show_volume = !app.cfg.popup_show_volume;
                         let _ = app.cfg.save();
@@ -2931,8 +2935,25 @@ fn main() {
         let cfg = AppConfig::load();
         FORCE_TOPMOST_FLAG.store(cfg.force_topmost, Ordering::Relaxed);
 
+        let Ok(renderer) = IslandRenderer::new(cfg.gpu_acceleration) else {
+            return;
+        };
+        let Ok(player_renderer) = ExpandedPlayerRenderer::new(cfg.gpu_acceleration) else {
+            return;
+        };
+        let island_comp_style = if renderer.surface.is_gpu() {
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP
+        } else {
+            WS_EX_LAYERED
+        };
+        let player_comp_style = if player_renderer.surface.is_gpu() {
+            windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP
+        } else {
+            WS_EX_LAYERED
+        };
+
         let Ok(hwnd_island) = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | island_comp_style,
             island_cls,
             w!("Usagi Island"),
             WS_POPUP,
@@ -2949,7 +2970,7 @@ fn main() {
         };
 
         let Ok(hwnd_player) = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | player_comp_style,
             player_cls,
             w!("Usagi Immersive Player"),
             WS_POPUP,
@@ -3004,12 +3025,6 @@ fn main() {
         apply_hotkeys(hwnd_island, &cfg);
         add_tray_icon(hwnd_island);
 
-        let Ok(renderer) = IslandRenderer::new() else {
-            return;
-        };
-        let Ok(player_renderer) = ExpandedPlayerRenderer::new() else {
-            return;
-        };
         let Ok(studio_renderer) = SettingsStudioRenderer::new() else {
             return;
         };

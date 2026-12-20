@@ -3,7 +3,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DCRenderTarget, ID2D1Factory, ID2D1StrokeStyle, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
+    ID2D1RenderTarget, ID2D1Factory, ID2D1StrokeStyle, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
     D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 
@@ -51,7 +51,7 @@ impl VectorIcons {
     pub unsafe fn draw_play(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -81,7 +81,7 @@ impl VectorIcons {
     /// Crisp bold solid two-bar Pause icon matching Windhawk Screenshot 2
     pub unsafe fn draw_pause(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -117,7 +117,7 @@ impl VectorIcons {
     pub unsafe fn draw_skip(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         is_next: bool,
@@ -175,7 +175,7 @@ impl VectorIcons {
     /// Crisp Sliders Settings icon (two horizontal lines with circular knobs, exactly like Windhawk Screenshot 1!)
     pub unsafe fn draw_sliders(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -245,7 +245,7 @@ impl VectorIcons {
     pub unsafe fn draw_shield(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         connected: bool,
@@ -302,7 +302,7 @@ impl VectorIcons {
     pub unsafe fn draw_speaker(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -350,7 +350,7 @@ impl VectorIcons {
     /// Crisp vector source icon (SoundCloud cloud / generic music note) for the source switcher pill
     pub unsafe fn draw_source_icon(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         source_name: &str,
@@ -395,7 +395,7 @@ impl VectorIcons {
     /// Vector Expand / Shrink Fullscreen arrows
     pub unsafe fn draw_fullscreen_toggle(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         is_fullscreen: bool,
@@ -507,7 +507,7 @@ impl VectorIcons {
     /// Crisp Close (`✕`) icon
     pub unsafe fn draw_close(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -535,7 +535,7 @@ impl VectorIcons {
     /// Vector Music Note icon (placeholder when no album cover)
     pub unsafe fn draw_music_note(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -579,7 +579,7 @@ impl VectorIcons {
     pub unsafe fn draw_repeat(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,
@@ -651,7 +651,7 @@ impl VectorIcons {
     pub unsafe fn draw_shuffle(
         &self,
         factory: &ID2D1Factory,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         bounds: D2D_RECT_F,
         size: f32,
         col: D2D1_COLOR_F,

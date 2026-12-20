@@ -524,7 +524,7 @@ unsafe fn draw_fs_horizon_wave(
 }
 
 pub struct ExpandedPlayerRenderer {
-    surface: LayeredSurface,
+    pub surface: LayeredSurface,
     title_left_fmt: IDWriteTextFormat,
     artist_left_fmt: IDWriteTextFormat,
     title_center_fmt: IDWriteTextFormat,
@@ -569,8 +569,12 @@ pub struct ExpandedPlayerRenderer {
 }
 
 impl ExpandedPlayerRenderer {
-    pub fn new() -> windows::core::Result<Self> {
-        let surface = LayeredSurface::new()?;
+    pub fn new(use_gpu: bool) -> windows::core::Result<Self> {
+        let surface = if use_gpu {
+            LayeredSurface::new_gpu()?
+        } else {
+            LayeredSurface::new()?
+        };
         let title_left_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
             18.0,
@@ -1820,15 +1824,15 @@ impl ExpandedPlayerRenderer {
                 // Translucent frosted glass Play/Pause button with smooth radial gradient bloom halo!
                 let play_sr = scale_rect_about_center(play_r, self.play_btn_scale.value);
                 let play_rad = (play_sr.right - play_sr.left) * 0.5;
-                let halo_r = play_rad + 14.0;
+                let halo_r = play_sz * 0.5 + 14.0;
                 let h_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.45,
-                        color: color(acc[0], acc[1], acc[2], (0.28 + 0.12 * self.hov_play) * alpha),
+                        color: color(acc[0], acc[1], acc[2], 0.26 * alpha),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.78,
-                        color: color(acc[0], acc[1], acc[2], (0.09 + 0.05 * self.hov_play) * alpha),
+                        color: color(acc[0], acc[1], acc[2], 0.08 * alpha),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
@@ -3170,9 +3174,9 @@ impl ExpandedPlayerRenderer {
                     rt,
                     cx,
                     y,
-                    fs_play_rad + 20.0,
+                    play_sz * 0.5 + 20.0,
                     acc,
-                    (if hover == PlayerHit::PlayPause { 0.42 } else { 0.28 }) * alpha,
+                    0.28 * alpha,
                 );
                 if let Ok(pb) = rt.CreateSolidColorBrush(
                     &color(1.0, 1.0, 1.0, (if hover == PlayerHit::PlayPause { 0.22 } else { 0.13 }) * alpha),
@@ -3462,7 +3466,7 @@ impl ExpandedPlayerRenderer {
 /// Generates a photo-realistic 512x512 premultiplied BGRA vinyl record texture
 /// (micro-grooves, glossy anisotropic conical highlights, beveled outer edge, run-out groove).
 unsafe fn create_realistic_vinyl_bitmap(
-    rt: &windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
 ) -> Option<ID2D1Bitmap> {
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_SIZE_U,

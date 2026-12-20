@@ -1,20 +1,40 @@
 use std::mem::size_of;
-use windows::core::w;
+use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory,
+    CLSID_D2D1GaussianBlur, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DCRenderTarget,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1, ID2D1RenderTarget,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BRUSH_PROPERTIES, D2D1_ELLIPSE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -69,12 +89,28 @@ pub fn scale_rect_about_center(r: D2D_RECT_F, s: f32) -> D2D_RECT_F {
     }
 }
 
+pub struct GpuBackend {
+    _d3d_device: ID3D11Device,
+    dxgi_device: IDXGIDevice,
+    _d2d_device: ID2D1Device,
+    d2d_ctx: ID2D1DeviceContext,
+    dcomp_device: IDCompositionDevice,
+    dcomp_target: Option<IDCompositionTarget>,
+    dcomp_visual: Option<IDCompositionVisual>,
+    swap_chain: Option<IDXGISwapChain1>,
+    target_bmp: Option<ID2D1Bitmap1>,
+    bound_hwnd: isize,
+    needs_commit: bool,
+}
+
 pub struct LayeredSurface {
     pub d2d_factory: ID2D1Factory,
     pub dwrite_factory: IDWriteFactory,
     pub wic_factory: IWICImagingFactory,
-    pub rt: ID2D1DCRenderTarget,
+    pub rt: ID2D1RenderTarget,
     pub icons: VectorIcons,
+    dc_rt: Option<ID2D1DCRenderTarget>,
+    gpu: Option<GpuBackend>,
     mem_dc: HDC,
     dib: HBITMAP,
     old_bmp: windows::Win32::Graphics::Gdi::HGDIOBJ,
@@ -85,6 +121,18 @@ pub struct LayeredSurface {
 
 impl LayeredSurface {
     pub fn new() -> windows::core::Result<Self> {
+        Self::new_with_mode(false)
+    }
+
+    pub fn new_gpu() -> windows::core::Result<Self> {
+        Self::new_with_mode(true)
+    }
+
+    pub fn is_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    fn new_with_mode(try_gpu: bool) -> windows::core::Result<Self> {
         unsafe {
             let d2d_factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -92,6 +140,27 @@ impl LayeredSurface {
             let wic_factory: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let icons = VectorIcons::new(&d2d_factory)?;
+
+            if try_gpu {
+                if let Ok(gpu) = Self::init_gpu_backend(&d2d_factory) {
+                    let rt: ID2D1RenderTarget = gpu.d2d_ctx.cast()?;
+                    return Ok(Self {
+                        d2d_factory,
+                        dwrite_factory,
+                        wic_factory,
+                        rt,
+                        icons,
+                        dc_rt: None,
+                        gpu: Some(gpu),
+                        mem_dc: HDC::default(),
+                        dib: HBITMAP::default(),
+                        old_bmp: Default::default(),
+                        bits: std::ptr::null_mut(),
+                        width: 0,
+                        height: 0,
+                    });
+                }
+            }
 
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -104,7 +173,8 @@ impl LayeredSurface {
                 usage: D2D1_RENDER_TARGET_USAGE_NONE,
                 minLevel: Default::default(),
             };
-            let rt = d2d_factory.CreateDCRenderTarget(&props)?;
+            let dc_rt = d2d_factory.CreateDCRenderTarget(&props)?;
+            let rt: ID2D1RenderTarget = dc_rt.cast()?;
             let mem_dc = CreateCompatibleDC(HDC::default());
 
             Ok(Self {
@@ -113,6 +183,8 @@ impl LayeredSurface {
                 wic_factory,
                 rt,
                 icons,
+                dc_rt: Some(dc_rt),
+                gpu: None,
                 mem_dc,
                 dib: HBITMAP::default(),
                 old_bmp: Default::default(),
@@ -121,6 +193,42 @@ impl LayeredSurface {
                 height: 0,
             })
         }
+    }
+
+    unsafe fn init_gpu_backend(d2d_factory: &ID2D1Factory) -> windows::core::Result<GpuBackend> {
+        let mut d3d_dev: Option<ID3D11Device> = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            None,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d3d_dev),
+            None,
+            None,
+        )?;
+        let d3d_device = d3d_dev.ok_or_else(windows::core::Error::from_win32)?;
+        let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+        let d2d_factory1: ID2D1Factory1 = d2d_factory.cast()?;
+        let d2d_device: ID2D1Device = d2d_factory1.CreateDevice(&dxgi_device)?;
+        let d2d_ctx: ID2D1DeviceContext =
+            d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+        let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
+
+        Ok(GpuBackend {
+            _d3d_device: d3d_device,
+            dxgi_device,
+            _d2d_device: d2d_device,
+            d2d_ctx,
+            dcomp_device,
+            dcomp_target: None,
+            dcomp_visual: None,
+            swap_chain: None,
+            target_bmp: None,
+            bound_hwnd: 0,
+            needs_commit: false,
+        })
     }
 
     pub fn make_text_format(
@@ -183,6 +291,92 @@ impl LayeredSurface {
         blur_r: isize,
         alpha: f32,
     ) {
+        if let Some(ref gpu) = self.gpu {
+            if self.width <= 0 || self.height <= 0 || alpha <= 0.01 {
+                return;
+            }
+            let x0 = ((rect.left * scale).floor() as i32).clamp(0, self.width - 1);
+            let y0 = ((rect.top * scale).floor() as i32).clamp(0, self.height - 1);
+            let x1 = ((rect.right * scale).ceil() as i32).clamp(x0 + 1, self.width);
+            let y1 = ((rect.bottom * scale).ceil() as i32).clamp(y0 + 1, self.height);
+            let rw = (x1 - x0) as u32;
+            let rh = (y1 - y0) as u32;
+            if rw < 2 || rh < 2 {
+                return;
+            }
+            let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0 * scale,
+                dpiY: 96.0 * scale,
+            };
+            let Ok(tmp_bmp) = self.rt.CreateBitmap(
+                windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                    width: rw,
+                    height: rh,
+                },
+                None,
+                0,
+                &props,
+            ) else {
+                return;
+            };
+            let src_u = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U {
+                left: x0 as u32,
+                top: y0 as u32,
+                right: x1 as u32,
+                bottom: y1 as u32,
+            };
+            if tmp_bmp.CopyFromRenderTarget(None, &self.rt, Some(&src_u)).is_err() {
+                return;
+            }
+            let Ok(effect) = gpu.d2d_ctx.CreateEffect(&CLSID_D2D1GaussianBlur) else {
+                return;
+            };
+            effect.SetInput(0, &tmp_bmp, true);
+            let std_dev: f32 = (blur_r as f32 * 0.7).clamp(1.0, 14.0);
+            let _ = effect.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT,
+                &std_dev.to_ne_bytes(),
+            );
+            let rr = D2D1_ROUNDED_RECT {
+                rect,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            if let Ok(geom) = self.d2d_factory.CreateRoundedRectangleGeometry(&rr) {
+                if let Ok(layer) = self.rt.CreateLayer(None) {
+                    let lp = D2D1_LAYER_PARAMETERS {
+                        contentBounds: rect,
+                        geometricMask: std::mem::ManuallyDrop::new(Some(geom.into())),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: alpha.clamp(0.0, 1.0),
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                    };
+                    self.rt.PushLayer(&lp, &layer);
+                    if let Ok(out_img) = effect.GetOutput() {
+                        let pt = D2D_POINT_2F {
+                            x: x0 as f32 / scale,
+                            y: y0 as f32 / scale,
+                        };
+                        gpu.d2d_ctx.DrawImage(
+                            &out_img,
+                            Some(&pt),
+                            None,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                        );
+                    }
+                    self.rt.PopLayer();
+                }
+            }
+            return;
+        }
         if self.bits.is_null() || self.width <= 0 || self.height <= 0 || alpha <= 0.01 {
             return;
         }
@@ -350,6 +544,84 @@ impl LayeredSurface {
         let pw = phys_w.max(1);
         let ph = phys_h.max(1);
         unsafe {
+            if let Some(ref mut gpu) = self.gpu {
+                if pw != self.width || ph != self.height || gpu.swap_chain.is_none() {
+                    gpu.d2d_ctx.SetTarget(None);
+                    gpu.target_bmp = None;
+
+                    if let Some(ref sc) = gpu.swap_chain {
+                        if sc
+                            .ResizeBuffers(
+                                2,
+                                pw as u32,
+                                ph as u32,
+                                DXGI_FORMAT_B8G8R8A8_UNORM,
+                                DXGI_SWAP_CHAIN_FLAG(0),
+                            )
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    } else {
+                        let Ok(factory2): windows::core::Result<IDXGIFactory2> =
+                            CreateDXGIFactory2(windows::Win32::Graphics::Dxgi::DXGI_CREATE_FACTORY_FLAGS(0))
+                        else {
+                            return false;
+                        };
+                        let desc = DXGI_SWAP_CHAIN_DESC1 {
+                            Width: pw as u32,
+                            Height: ph as u32,
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            Stereo: false.into(),
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                            BufferCount: 2,
+                            Scaling: windows::Win32::Graphics::Dxgi::DXGI_SCALING_STRETCH,
+                            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                            Flags: 0,
+                        };
+                        let Ok(sc) = factory2.CreateSwapChainForComposition(&gpu.dxgi_device, &desc, None) else {
+                            return false;
+                        };
+                        gpu.swap_chain = Some(sc);
+                    }
+
+                    let Some(ref sc) = gpu.swap_chain else {
+                        return false;
+                    };
+                    let Ok(surface): windows::core::Result<IDXGISurface> = sc.GetBuffer(0) else {
+                        return false;
+                    };
+                    let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                        },
+                        dpiX: 96.0 * scale,
+                        dpiY: 96.0 * scale,
+                        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                        colorContext: std::mem::ManuallyDrop::new(None),
+                    };
+                    let Ok(tbmp) = gpu.d2d_ctx.CreateBitmapFromDxgiSurface(&surface, Some(&bmp_props)) else {
+                        return false;
+                    };
+                    gpu.d2d_ctx.SetTarget(&tbmp);
+                    gpu.target_bmp = Some(tbmp);
+                    gpu.needs_commit = true;
+                    self.width = pw;
+                    self.height = ph;
+                }
+
+                self.rt.SetDpi(96.0 * scale, 96.0 * scale);
+                self.rt.BeginDraw();
+                self.rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+                return true;
+            }
+
             if pw != self.width || ph != self.height || self.dib.is_invalid() {
                 if !self.dib.is_invalid() {
                     SelectObject(self.mem_dc, self.old_bmp);
@@ -387,8 +659,10 @@ impl LayeredSurface {
                 right: pw,
                 bottom: ph,
             };
-            if self.rt.BindDC(self.mem_dc, &bind_rc).is_err() {
-                return false;
+            if let Some(ref dc_rt) = self.dc_rt {
+                if dc_rt.BindDC(self.mem_dc, &bind_rc).is_err() {
+                    return false;
+                }
             }
             self.rt.SetDpi(96.0 * scale, 96.0 * scale);
             self.rt.BeginDraw();
@@ -400,6 +674,28 @@ impl LayeredSurface {
     pub fn end_and_present(&mut self, hwnd: HWND) {
         unsafe {
             if self.rt.EndDraw(None, None).is_err() {
+                return;
+            }
+            if let Some(ref mut gpu) = self.gpu {
+                if let Some(ref sc) = gpu.swap_chain {
+                    let _ = sc.Present(0, DXGI_PRESENT(0));
+                    if gpu.bound_hwnd != hwnd.0 as isize || gpu.dcomp_target.is_none() {
+                        if let Ok(target) = gpu.dcomp_device.CreateTargetForHwnd(hwnd, true) {
+                            if let Ok(visual) = gpu.dcomp_device.CreateVisual() {
+                                let _ = visual.SetContent(sc);
+                                let _ = target.SetRoot(&visual);
+                                let _ = gpu.dcomp_device.Commit();
+                                gpu.dcomp_target = Some(target);
+                                gpu.dcomp_visual = Some(visual);
+                                gpu.bound_hwnd = hwnd.0 as isize;
+                                gpu.needs_commit = false;
+                            }
+                        }
+                    } else if gpu.needs_commit {
+                        let _ = gpu.dcomp_device.Commit();
+                        gpu.needs_commit = false;
+                    }
+                }
                 return;
             }
             let screen_dc = GetDC(HWND::default());
@@ -445,7 +741,7 @@ impl Drop for LayeredSurface {
 }
 
 pub unsafe fn draw_rounded_bitmap(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     bmp: &ID2D1Bitmap,
     dest: D2D_RECT_F,
     radius: f32,
@@ -520,7 +816,7 @@ pub unsafe fn draw_rounded_bitmap(
 /// Clips drawing strictly to an anti-aliased rounded rectangle using a Direct2D geometric layer mask.
 pub unsafe fn with_rounded_clip<F: FnOnce()>(
     factory: &ID2D1Factory,
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     rect: D2D_RECT_F,
     radius: f32,
     draw_fn: F,
@@ -576,7 +872,7 @@ fn reorder_bars(bars: &[f32; NUM_BARS], dir: VisDirection) -> [f32; NUM_BARS] {
 pub unsafe fn draw_visualizer(
     factory: &ID2D1Factory,
     icons: &VectorIcons,
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     mode: VisualizerMode,
     dir: VisDirection,
     raw_bars: &[f32; NUM_BARS],
@@ -742,7 +1038,7 @@ pub unsafe fn draw_visualizer(
 
 /// Draws a dynamic, lively multi-band Beat Aura behind the cover art (8 directional lobes pulsing to individual FFT bands!)
 pub unsafe fn draw_visualizer_around_rect(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     bars: &[f32; NUM_BARS],
     cover: D2D_RECT_F,
     cover_radius: f32,
@@ -916,8 +1212,12 @@ pub struct IslandRenderer {
 }
 
 impl IslandRenderer {
-    pub fn new() -> windows::core::Result<Self> {
-        let surface = LayeredSurface::new()?;
+    pub fn new(use_gpu: bool) -> windows::core::Result<Self> {
+        let surface = if use_gpu {
+            LayeredSurface::new_gpu()?
+        } else {
+            LayeredSurface::new()?
+        };
         let title_fmt = surface.make_text_format(
             w!("Segoe UI Variable Display"),
             12.5,
@@ -984,7 +1284,7 @@ impl IslandRenderer {
     }
 
     unsafe fn draw_capsule_background(
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         rect: D2D_RECT_F,
         radius: f32,
         cfg: &AppConfig,

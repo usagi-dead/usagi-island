@@ -605,6 +605,7 @@ pub struct AppConfig {
     pub popup_blur: bool,
     pub popup_border: bool,
     pub autostart: bool,
+    pub gpu_acceleration: bool,
     pub auto_check_updates: bool,
     pub update_repo: String,
     pub popup_placement: PopupPlacement,
@@ -718,6 +719,7 @@ impl Default for AppConfig {
             popup_blur: true,
             popup_border: true,
             autostart: true,
+            gpu_acceleration: true,
             auto_check_updates: true,
             update_repo: "usagi-dead/usagi-island".to_string(),
             popup_placement: PopupPlacement::NearIsland,
@@ -892,11 +894,12 @@ impl AppConfig {
                 self.mini_vis_gain = 2.00;
                 self.popup_vis_gain = 1.50;
                 self.fs_vis_gain = 1.0;
-                self.vis_smoothing = 0.83;
-                self.vis_low_freq = 0.01;
-                self.vis_high_freq = 0.28;
-                self.vis_freq_preset = VisFreqPreset::BassDrops;
+                self.vis_smoothing = 0.64;
+                self.vis_low_freq = 0.02;
+                self.vis_high_freq = 0.45;
+                self.vis_freq_preset = VisFreqPreset::BeatPunch;
                 self.vis_capture_active_only = true;
+                self.gpu_acceleration = true;
                 self.fs_layout = FullscreenLayout::SplitWide;
                 self.fs_cover_style = FsCoverStyle::VinylSleeve;
                 self.fs_cover_size = 460;

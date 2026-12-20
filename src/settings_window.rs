@@ -103,6 +103,7 @@ pub enum StudioControl {
     TogglePopupBlur,
     TogglePopupBorder,
     ToggleAutostart,
+    ToggleGpuAcceleration,
     TogglePopupVolume,
     SetPopupVolumeStyle(PopupVolumeStyle),
     SetPopupPlacement(PopupPlacement),
@@ -2998,6 +2999,14 @@ impl SettingsStudioRenderer {
                         "Добавляет Usagi Island в автозагрузку текущего пользователя",
                         cfg.autostart,
                         StudioControl::ToggleAutostart,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Аппаратное ускорение (GPU)",
+                        "Рендеринг через Direct3D 11 + DirectComposition (снижает нагрузку на ЦП; нужен перезапуск)",
+                        cfg.gpu_acceleration,
+                        StudioControl::ToggleGpuAcceleration,
                         &mut self.controls,
                     );
                 }
