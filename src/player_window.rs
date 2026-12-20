@@ -1441,7 +1441,7 @@ impl ExpandedPlayerRenderer {
                     );
                 }
                 let kx = inner_l + inner_w * ratio;
-                if cfg.progress_glow && kx > inner_l + 1.0 {
+                if cfg.popup_progress_glow && kx > inner_l + 1.0 {
                     for (pad_g, op_g) in [(4.5f32, 0.14f32), (2.2f32, 0.24f32)] {
                         if let Ok(gb) = rt.CreateSolidColorBrush(
                             &color(acc[0], acc[1], acc[2], op_g * alpha),
@@ -2505,7 +2505,12 @@ impl ExpandedPlayerRenderer {
                     rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96 * alpha), None)
                 {
                     if kx > bl + 1.0 {
-                        if cfg.progress_glow {
+                        let p_glow = if is_fs {
+                            cfg.fs_progress_glow
+                        } else {
+                            cfg.popup_progress_glow
+                        };
+                        if p_glow {
                             for &(pad, ga) in &[(7.5f32, 0.07f32), (4.5, 0.13), (2.2, 0.20)] {
                                 if let Ok(gl_b) = rt.CreateSolidColorBrush(
                                     &color(acc[0], acc[1], acc[2], ga * alpha),

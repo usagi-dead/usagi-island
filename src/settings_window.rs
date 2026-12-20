@@ -87,6 +87,8 @@ pub enum StudioControl {
     ToggleMiniVinyl,
     TogglePopupVinyl,
     ToggleProgressGlow,
+    TogglePopupProgressGlow,
+    ToggleFsProgressGlow,
     TogglePopupBlur,
     TogglePopupBorder,
     ToggleAutostart,
@@ -1715,6 +1717,14 @@ impl SettingsStudioRenderer {
                     );
                     draw_toggle_card(
                         &mut y,
+                        "Свечение полосы прогресса",
+                        "Добавляет мягкий неоновый ореол вдоль полосы перемотки в большом плеере",
+                        cfg.popup_progress_glow,
+                        StudioControl::TogglePopupProgressGlow,
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
                         "Ползунок громкости приложения",
                         "Показывает индивидуальную регулировку громкости активного плеера",
                         cfg.popup_show_volume,
@@ -1797,6 +1807,14 @@ impl SettingsStudioRenderer {
                                 )
                             })
                             .collect(),
+                        &mut self.controls,
+                    );
+                    draw_toggle_card(
+                        &mut y,
+                        "Свечение полосы прогресса",
+                        "Добавляет мягкий неоновый ореол вдоль полосы перемотки в полноэкранном плеере",
+                        cfg.fs_progress_glow,
+                        StudioControl::ToggleFsProgressGlow,
                         &mut self.controls,
                     );
                     let cur_fs_vis = match cfg.fs_vis_mode {

@@ -2318,6 +2318,14 @@ unsafe extern "system" fn studio_wnd_proc(
                         app.cfg.popup_vinyl = !app.cfg.popup_vinyl;
                         let _ = app.cfg.save();
                     }
+                    StudioControl::TogglePopupProgressGlow => {
+                        app.cfg.popup_progress_glow = !app.cfg.popup_progress_glow;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleFsProgressGlow => {
+                        app.cfg.fs_progress_glow = !app.cfg.fs_progress_glow;
+                        let _ = app.cfg.save();
+                    }
                     StudioControl::SetFsCoverStyle(s) => {
                         app.cfg.fs_cover_style = s;
                         let _ = app.cfg.save();
