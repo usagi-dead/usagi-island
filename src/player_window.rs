@@ -1253,7 +1253,6 @@ impl ExpandedPlayerRenderer {
                             } else {
                                 cfg.popup_vis_mode
                             };
-                            let vis_h = cfg.popup_vis_height.clamp(16.0, 120.0);
                             draw_visualizer(
                                 factory,
                                 icons,
@@ -1263,7 +1262,7 @@ impl ExpandedPlayerRenderer {
                                 bars,
                                 D2D_RECT_F {
                                     left: fluent_card_rc.left,
-                                    top: (fluent_card_rc.bottom - vis_h).max(fluent_card_rc.top + 38.0),
+                                    top: fluent_card_rc.top,
                                     right: fluent_card_rc.right,
                                     bottom: fluent_card_rc.bottom,
                                 },

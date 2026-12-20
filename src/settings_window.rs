@@ -1907,14 +1907,11 @@ impl SettingsStudioRenderer {
                             &mut self.controls,
                         );
                     }
-                    if matches!(
-                        cfg.popup_vis_placement,
-                        PopupVisPlacement::InsideFluentCard | PopupVisPlacement::BelowCover
-                    ) {
+                    if cfg.popup_vis_placement == PopupVisPlacement::BelowCover {
                         draw_slider_card(
                             &mut y,
                             "Высота визуализатора в поп-апе",
-                            "Вертикальный размах волны внутри Fluent-карточки или под обложкой",
+                            "Вертикальный размах волны под обложкой",
                             &format!("{:.0} px", cfg.popup_vis_height),
                             (cfg.popup_vis_height - 16.0) / 104.0,
                             SliderId::PopupVisHeight,
