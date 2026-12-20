@@ -1259,10 +1259,12 @@ impl IslandRenderer {
                         }
                     });
                 } else if vt > 0.02 && cfg.vpn_green_bg {
-                    if let Ok(eb) = rt.CreateSolidColorBrush(
-                        &color(0.14, 0.86, 0.48, (0.14 + 0.04 * pulse) * vt),
-                        None,
-                    ) {
+                    let g_col = if cfg.light_theme {
+                        color(0.05, 0.52, 0.27, (0.12 + 0.03 * pulse) * vt)
+                    } else {
+                        color(0.14, 0.86, 0.48, (0.14 + 0.04 * pulse) * vt)
+                    };
+                    if let Ok(eb) = rt.CreateSolidColorBrush(&g_col, None) {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: vr,
@@ -1275,13 +1277,23 @@ impl IslandRenderer {
                 }
 
                 let shield_col = if busy {
-                    color(0.98, 0.76, 0.28, 0.70 + 0.30 * pulse)
-                } else {
-                    let base_s = if cfg.light_theme { [0.16, 0.18, 0.22] } else { [0.92, 0.94, 0.98] };
+                    if cfg.light_theme {
+                        color(0.76, 0.50, 0.06, 0.78 + 0.22 * pulse)
+                    } else {
+                        color(0.98, 0.76, 0.28, 0.70 + 0.30 * pulse)
+                    }
+                } else if cfg.light_theme {
                     color(
-                        lerp(base_s[0], 0.24, vt),
-                        lerp(base_s[1], 0.94, vt),
-                        lerp(base_s[2], 0.56, vt),
+                        lerp(0.12, 0.04, vt),
+                        lerp(0.14, 0.48, vt),
+                        lerp(0.18, 0.24, vt),
+                        lerp(0.92, 1.0, vt),
+                    )
+                } else {
+                    color(
+                        lerp(0.92, 0.24, vt),
+                        lerp(0.94, 0.94, vt),
+                        lerp(0.98, 0.56, vt),
                         lerp(0.92, 1.0, vt),
                     )
                 };
@@ -1295,13 +1307,17 @@ impl IslandRenderer {
                 };
                 let txt_w: Vec<u16> = txt.encode_utf16().collect();
                 let txt_col = if busy {
-                    color(0.98, 0.82, 0.42, 0.78 + 0.22 * pulse)
+                    if cfg.light_theme {
+                        color(0.72, 0.46, 0.04, 0.85 + 0.15 * pulse)
+                    } else {
+                        color(0.98, 0.82, 0.42, 0.78 + 0.22 * pulse)
+                    }
                 } else if cfg.light_theme {
                     color(
-                        lerp(0.12, 0.08, vt),
-                        lerp(0.13, 0.55, vt),
-                        lerp(0.16, 0.30, vt),
-                        lerp(0.92, 0.98, vt),
+                        lerp(0.10, 0.03, vt),
+                        lerp(0.11, 0.36, vt),
+                        lerp(0.14, 0.18, vt),
+                        lerp(0.94, 1.0, vt),
                     )
                 } else {
                     color(

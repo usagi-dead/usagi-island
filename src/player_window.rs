@@ -1229,9 +1229,12 @@ impl ExpandedPlayerRenderer {
                         radiusX: 14.0,
                         radiusY: 14.0,
                     };
-                    if let Ok(fb) =
-                        rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.065 * alpha), None)
-                    {
+                    let sub_bg = if is_light {
+                        color(0.0, 0.0, 0.0, 0.045 * alpha)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.065 * alpha)
+                    };
+                    if let Ok(fb) = rt.CreateSolidColorBrush(&sub_bg, None) {
                         rt.FillRoundedRectangle(&f_rr, &fb);
                     }
                     if cfg.popup_vis_placement == PopupVisPlacement::InsideFluentCard
@@ -1264,9 +1267,12 @@ impl ExpandedPlayerRenderer {
                         });
                     }
                     if cfg.show_border {
-                        if let Ok(fbr) =
-                            rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10 * alpha), None)
-                        {
+                        let sub_br = if is_light {
+                            color(0.0, 0.0, 0.0, 0.09 * alpha)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.10 * alpha)
+                        };
+                        if let Ok(fbr) = rt.CreateSolidColorBrush(&sub_br, None) {
                             rt.DrawRoundedRectangle(&f_rr, &fbr, 1.0, None);
                         }
                     }
@@ -1423,9 +1429,8 @@ impl ExpandedPlayerRenderer {
                 let sh_t = self.seek_hover_spring.value.clamp(0.0, 1.2);
                 let track_h = 4.2 + 1.8 * sh_t;
 
-                if let Ok(tr_b) =
-                    rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14 * alpha), None)
-                {
+                let track_col = color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * alpha);
+                if let Ok(tr_b) = rt.CreateSolidColorBrush(&track_col, None) {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
@@ -1659,7 +1664,12 @@ impl ExpandedPlayerRenderer {
                         );
                     }
                 }
-                let play_bg = color(1.0, 1.0, 1.0, (0.11 + 0.09 * self.hov_play) * alpha);
+                let play_bg = color(
+                    fg_rgb[0],
+                    fg_rgb[1],
+                    fg_rgb[2],
+                    (if is_light { 0.07 } else { 0.11 } + 0.08 * self.hov_play) * alpha,
+                );
                 if let Ok(pb) = rt.CreateSolidColorBrush(&play_bg, None) {
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
@@ -1690,7 +1700,7 @@ impl ExpandedPlayerRenderer {
                         rt,
                         play_sr,
                         21.0 * self.play_btn_scale.value,
-                        color(1.0, 1.0, 1.0, alpha),
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
                     );
                 } else {
                     icons.draw_play(
@@ -1698,7 +1708,7 @@ impl ExpandedPlayerRenderer {
                         rt,
                         play_sr,
                         21.0 * self.play_btn_scale.value,
-                        color(1.0, 1.0, 1.0, alpha),
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
                     );
                 }
 
@@ -1716,13 +1726,13 @@ impl ExpandedPlayerRenderer {
                             radiusY: 9.0,
                         };
                         if let Ok(hb) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.11 * ht * alpha),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.10 * ht * alpha),
                             None,
                         ) {
                             rt.FillRoundedRectangle(&rr, &hb);
                         }
                         if let Ok(hbr) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.08 * ht * alpha),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.08 * ht * alpha),
                             None,
                         ) {
                             rt.DrawRoundedRectangle(&rr, &hbr, 1.0, None);
@@ -1739,10 +1749,10 @@ impl ExpandedPlayerRenderer {
                     20.5 * self.prev_btn_scale.value,
                     false,
                     color(
-                        1.0,
-                        1.0,
-                        1.0,
-                        (if hover == PlayerHit::Prev { 1.0 } else { 0.94 }) * alpha,
+                        fg_rgb[0],
+                        fg_rgb[1],
+                        fg_rgb[2],
+                        (if hover == PlayerHit::Prev { 1.0 } else { 0.90 }) * alpha,
                     ),
                 );
                 icons.draw_skip(
@@ -2483,9 +2493,8 @@ impl ExpandedPlayerRenderer {
                 let sh_t = self.seek_hover_spring.value.clamp(0.0, 1.2);
                 let track_h = 4.2 + 2.0 * sh_t;
 
-                if let Ok(tr_b) =
-                    rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14 * alpha), None)
-                {
+                let track_col = color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * alpha);
+                if let Ok(tr_b) = rt.CreateSolidColorBrush(&track_col, None) {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
