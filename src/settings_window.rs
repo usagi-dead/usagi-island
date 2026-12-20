@@ -1610,15 +1610,17 @@ impl SettingsStudioRenderer {
                         SliderId::Opacity,
                         &mut self.controls,
                     );
-                    draw_slider_card(
-                        &mut y,
-                        "Яркость рамки",
-                        "Прозрачность контурной линии вокруг капсулы",
-                        &format!("{:.0}%", cfg.border_opacity * 100.0),
-                        cfg.border_opacity / 0.40,
-                        SliderId::BorderOpacity,
-                        &mut self.controls,
-                    );
+                    if cfg.show_border {
+                        draw_slider_card(
+                            &mut y,
+                            "Яркость рамки",
+                            "Прозрачность контурной линии вокруг капсулы",
+                            &format!("{:.0}%", cfg.border_opacity * 100.0),
+                            cfg.border_opacity / 0.40,
+                            SliderId::BorderOpacity,
+                            &mut self.controls,
+                        );
+                    }
                     draw_slider_card(
                         &mut y,
                         "Сила свечения обложки",
@@ -1628,15 +1630,17 @@ impl SettingsStudioRenderer {
                         SliderId::CoverGlow,
                         &mut self.controls,
                     );
-                    draw_slider_card(
-                        &mut y,
-                        "Зазор между плеером и VPN",
-                        "Расстояние между мини-плеером и отдельной кнопкой VPN",
-                        &format!("{} px", cfg.capsule_gap),
-                        (cfg.capsule_gap as f32 - 2.0) / 22.0,
-                        SliderId::CapsuleGap,
-                        &mut self.controls,
-                    );
+                    if cfg.enable_vpn && cfg.capsule_layout == CapsuleLayout::Split {
+                        draw_slider_card(
+                            &mut y,
+                            "Зазор между плеером и VPN",
+                            "Расстояние между мини-плеером и отдельной кнопкой VPN",
+                            &format!("{} px", cfg.capsule_gap),
+                            (cfg.capsule_gap as f32 - 2.0) / 22.0,
+                            SliderId::CapsuleGap,
+                            &mut self.controls,
+                        );
+                    }
                 }
                 1 => {
                     // ==================== TAB 1: БОЛЬШОЙ ПЛЕЕР ====================
@@ -1753,15 +1757,17 @@ impl SettingsStudioRenderer {
                         pv_items,
                         &mut self.controls,
                     );
-                    draw_slider_card(
-                        &mut y,
-                        "Высота визуализатора в поп-апе",
-                        "Вертикальный размах волны в нижней части Fluent-карточки",
-                        &format!("{:.0} px", cfg.popup_vis_height),
-                        (cfg.popup_vis_height - 16.0) / 104.0,
-                        SliderId::PopupVisHeight,
-                        &mut self.controls,
-                    );
+                    if cfg.popup_vis_placement != PopupVisPlacement::Off {
+                        draw_slider_card(
+                            &mut y,
+                            "Высота визуализатора в поп-апе",
+                            "Вертикальный размах волны в нижней части Fluent-карточки",
+                            &format!("{:.0} px", cfg.popup_vis_height),
+                            (cfg.popup_vis_height - 16.0) / 104.0,
+                            SliderId::PopupVisHeight,
+                            &mut self.controls,
+                        );
+                    }
                 }
                 2 => {
                     // ==================== TAB 2: ПОЛНЫЙ ЭКРАН ====================
@@ -1850,15 +1856,17 @@ impl SettingsStudioRenderer {
                         ],
                         &mut self.controls,
                     );
-                    draw_slider_card(
-                        &mut y,
-                        "Высота визуализатора",
-                        "Максимальная амплитуда спектра или нити в полноэкранном режиме",
-                        &format!("{:.0} px", cfg.fs_vis_height),
-                        (cfg.fs_vis_height - 28.0) / 132.0,
-                        SliderId::FsVisHeight,
-                        &mut self.controls,
-                    );
+                    if cfg.fs_vis_mode != VisualizerMode::Off {
+                        draw_slider_card(
+                            &mut y,
+                            "Высота визуализатора",
+                            "Максимальная амплитуда спектра или нити в полноэкранном режиме",
+                            &format!("{:.0} px", cfg.fs_vis_height),
+                            (cfg.fs_vis_height - 28.0) / 132.0,
+                            SliderId::FsVisHeight,
+                            &mut self.controls,
+                        );
+                    }
 
                     draw_sec(&mut y, "Обложка и фон");
                     draw_slider_card(
@@ -1992,24 +2000,26 @@ impl SettingsStudioRenderer {
                         ap_items,
                         &mut self.controls,
                     );
-                    draw_slider_card(
-                        &mut y,
-                        "Скорость отклика",
-                        "Общая скорость всех анимаций интерфейса",
-                        &format!("{:.0}%", cfg.anim_speed * 100.0),
-                        (cfg.anim_speed - 0.5) / 1.5,
-                        SliderId::AnimSpeed,
-                        &mut self.controls,
-                    );
-                    draw_slider_card(
-                        &mut y,
-                        "Упругость (Bounce)",
-                        "Сила пружинного отскока при появлении и нажатии кнопок",
-                        &format!("{:.0}%", cfg.anim_bounce * 100.0),
-                        (cfg.anim_bounce - 0.6) / 1.0,
-                        SliderId::AnimBounce,
-                        &mut self.controls,
-                    );
+                    if cfg.anim_profile != AnimationProfile::Off {
+                        draw_slider_card(
+                            &mut y,
+                            "Скорость отклика",
+                            "Общая скорость всех анимаций интерфейса",
+                            &format!("{:.0}%", cfg.anim_speed * 100.0),
+                            (cfg.anim_speed - 0.5) / 1.5,
+                            SliderId::AnimSpeed,
+                            &mut self.controls,
+                        );
+                        draw_slider_card(
+                            &mut y,
+                            "Упругость (Bounce)",
+                            "Сила пружинного отскока при появлении и нажатии кнопок",
+                            &format!("{:.0}%", cfg.anim_bounce * 100.0),
+                            (cfg.anim_bounce - 0.6) / 1.0,
+                            SliderId::AnimBounce,
+                            &mut self.controls,
+                        );
+                    }
                     draw_toggle_card(
                         &mut y,
                         "Живое расширение капсулы при наведении",
@@ -2030,6 +2040,7 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleVpn,
                         &mut self.controls,
                     );
+                    if cfg.enable_vpn {
                     draw_select_card(
                         &mut y,
                         40,
@@ -2409,6 +2420,7 @@ impl SettingsStudioRenderer {
                         }
                         y += card_h + 8.0;
                     }
+                    }
                 }
                 5 => {
                     // ==================== TAB 5: СОЧЕТАНИЯ КЛАВИШ ====================
@@ -2420,6 +2432,7 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleHotkeys,
                         &mut self.controls,
                     );
+                    if cfg.enable_hotkeys {
                     y += 4.0;
 
                     // Unified RustyFiles Keybindings Card (matching user screenshot!)
@@ -2617,6 +2630,7 @@ impl SettingsStudioRenderer {
                         self.controls.push((krc, StudioControl::RecordHotkey(slot)));
                     }
                     y += card_h + 10.0;
+                    }
                 }
                 _ => {
                     // ==================== TAB 6: СИСТЕМА И ЭКРАН ====================
