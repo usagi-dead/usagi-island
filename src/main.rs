@@ -1432,9 +1432,12 @@ unsafe extern "system" fn island_wnd_proc(
                     HK_ID_LIKE => {
                         let msnap = app.media.snapshot();
                         let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                        let will_like = !snap.liked;
                         app.bridge
                             .send_for(&msnap.source_display_name, bridge::BridgeCommand::ToggleLike);
-                        app.renderer.trigger_hud(render::HudKind::Like(!snap.liked));
+                        app.renderer.trigger_hud(render::HudKind::Like(will_like));
+                        app.renderer.trigger_like_anim(will_like);
+                        app.player_renderer.trigger_like_anim(will_like);
                     }
                     HK_ID_SHUFFLE => {
                         let msnap = app.media.snapshot();
@@ -2554,6 +2557,10 @@ app.studio_renderer.target_scroll_y = 0.0;
                     }
                     StudioControl::ToggleLightTheme => {
                         app.cfg.light_theme = !app.cfg.light_theme;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleFsVinylRetractOnPause => {
+                        app.cfg.fs_vinyl_retract_on_pause = !app.cfg.fs_vinyl_retract_on_pause;
                         let _ = app.cfg.save();
                     }
                     StudioControl::ToggleFsBlur => {

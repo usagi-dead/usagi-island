@@ -120,6 +120,7 @@ pub enum StudioControl {
     ToggleHideNoMedia,
     ToggleLightTheme,
     ToggleFsBlur,
+    ToggleFsVinylRetractOnPause,
     ToggleCoverTint,
     ToggleMarquee,
     ToggleHoverExpand,
@@ -2126,6 +2127,16 @@ impl SettingsStudioRenderer {
                             .collect(),
                         &mut self.controls,
                     );
+                    if cfg.fs_cover_style == FsCoverStyle::VinylSleeve {
+                        draw_toggle_card(
+                            &mut y,
+                            "Прятать пластинку на паузе",
+                            "При паузе виниловая пластинка плавно заезжает обратно в конверт, а обложка центрируется",
+                            cfg.fs_vinyl_retract_on_pause,
+                            StudioControl::ToggleFsVinylRetractOnPause,
+                            &mut self.controls,
+                        );
+                    }
                     draw_toggle_card(
                         &mut y,
                         "Свечение полосы прогресса",

@@ -673,6 +673,7 @@ pub struct AppConfig {
     /// Fullscreen Player Customization
     pub fs_layout: FullscreenLayout,
     pub fs_cover_style: FsCoverStyle,
+    pub fs_vinyl_retract_on_pause: bool,
     pub fs_cover_size: i32,
     pub fs_vis_mode: VisualizerMode,
     pub fs_vis_placement: FsVisPlacement,
@@ -789,6 +790,7 @@ impl Default for AppConfig {
 
             fs_layout: FullscreenLayout::Centered,
             fs_cover_style: FsCoverStyle::Square,
+            fs_vinyl_retract_on_pause: true,
             fs_cover_size: 310,
             fs_vis_mode: VisualizerMode::Wave,
             fs_vis_placement: FsVisPlacement::BelowInfo,

@@ -540,8 +540,11 @@ pub struct ExpandedPlayerRenderer {
     badge_fmt: IDWriteTextFormat,
     source_fmt: IDWriteTextFormat,
     cover_bitmap: Option<ID2D1Bitmap>,
+    prev_cover_bitmap: Option<ID2D1Bitmap>,
+    cover_fade: f32,
     cover_version: u64,
     vinyl_bitmap: Option<ID2D1Bitmap>,
+    vinyl_out: Spring,
     backdrop_bitmap: Option<ID2D1Bitmap>,
     smooth_acc: [f32; 3],
     smooth_sec: [f32; 3],
@@ -673,8 +676,11 @@ impl ExpandedPlayerRenderer {
             badge_fmt,
             source_fmt,
             cover_bitmap: None,
+            prev_cover_bitmap: None,
+            cover_fade: 1.0,
             cover_version: 0,
             vinyl_bitmap: None,
+            vinyl_out: Spring::new(1.0),
             backdrop_bitmap: None,
             smooth_acc: [0.85, 0.68, 0.58],
             smooth_sec: [0.14, 0.16, 0.22],
@@ -984,15 +990,44 @@ impl ExpandedPlayerRenderer {
         let dip_w = phys_w as f32 / scale;
         let dip_h = phys_h as f32 / scale;
 
-        if media.cover_version != self.cover_version {
+        if media.cover_version != self.cover_version
+            || (self.cover_bitmap.is_none() && media.cover_bytes.is_some())
+        {
             self.cover_version = media.cover_version;
-            self.cover_bitmap = media
+            let new_bmp = media
                 .cover_bytes
                 .as_deref()
                 .and_then(|b| self.surface.decode_bitmap(b.as_slice()));
+            if new_bmp.is_some() {
+                if self.cover_bitmap.is_some() {
+                    self.prev_cover_bitmap = self.cover_bitmap.take();
+                    self.cover_fade = 0.0;
+                } else {
+                    self.prev_cover_bitmap = None;
+                    self.cover_fade = 1.0;
+                }
+                self.cover_bitmap = new_bmp;
+            }
         }
+        if self.cover_fade < 1.0 {
+            self.cover_fade = (self.cover_fade + dt * 3.4).min(1.0);
+            if self.cover_fade >= 1.0 {
+                self.prev_cover_bitmap = None;
+            }
+        }
+        self.vinyl_out.target = if media.is_playing || !cfg.fs_vinyl_retract_on_pause {
+            1.0
+        } else {
+            0.0
+        };
+        self.vinyl_out.step(
+            dt,
+            crate::config::AnimationProfile::FluidSmooth,
+            cfg.anim_speed * 1.15,
+            0.0,
+        );
 
-        let rate = (dt * 6.0).clamp(0.02, 0.35);
+        let rate = (dt * 3.8).clamp(0.02, 0.25);
         for i in 0..3 {
             self.smooth_acc[i] = lerp(self.smooth_acc[i], media.accent_rgb[i], rate);
             self.smooth_sec[i] = lerp(self.smooth_sec[i], media.secondary_rgb[i], rate);
@@ -1410,13 +1445,26 @@ impl ExpandedPlayerRenderer {
                 }
 
                 if let Some(ref bmp) = self.cover_bitmap {
+                    let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                    if self.cover_fade < 1.0 {
+                        if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                            draw_rounded_bitmap(
+                                rt,
+                                prev_bmp,
+                                draw_art_rect,
+                                art_rad,
+                                if is_vinyl { self.vinyl_angle } else { 0.0 },
+                                alpha,
+                            );
+                        }
+                    }
                     draw_rounded_bitmap(
                         rt,
                         bmp,
                         draw_art_rect,
                         art_rad,
                         if is_vinyl { self.vinyl_angle } else { 0.0 },
-                        alpha,
+                        alpha * cf,
                     );
                 } else {
                     if let Ok(ph) =
@@ -2693,8 +2741,14 @@ impl ExpandedPlayerRenderer {
                 } else {
                     216.0
                 };
-                // Account for the half-protruding vinyl disc width so SplitWide NEVER overlaps the right block!
-                let sleeve_extra = if is_vinyl_sleeve { art_sz * 0.47 } else { 0.0 };
+                // Account for the protruding vinyl disc width so SplitWide NEVER overlaps the right block,
+                // and smoothly glides to the center when paused (vinyl slides back into the sleeve)!
+                let v_out = self.vinyl_out.value.clamp(0.0, 1.06);
+                let sleeve_extra = if is_vinyl_sleeve {
+                    art_sz * 0.47 * v_out.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let total_art_w = art_sz + sleeve_extra;
                 let pair_gap = 64.0f32 * fs_scale;
                 let pair_left =
@@ -2800,7 +2854,8 @@ impl ExpandedPlayerRenderer {
                             .or_else(|| create_realistic_vinyl_bitmap(rt));
                     }
                     let v_rad = (art_rect.bottom - art_rect.top) * 0.47;
-                    let v_cx = art_rect.right;
+                    let art_cx = (art_rect.left + art_rect.right) * 0.5;
+                    let v_cx = art_cx + (art_rect.right - art_cx) * v_out;
                     let v_cy = (art_rect.top + art_rect.bottom) * 0.5;
                     let v_rect = D2D_RECT_F {
                         left: v_cx - v_rad,
@@ -2809,15 +2864,18 @@ impl ExpandedPlayerRenderer {
                         bottom: v_cy + v_rad,
                     };
 
-                    // Soft drop shadow behind vinyl disc
-                    draw_radial_glow(
-                        rt,
-                        v_cx + 4.0,
-                        v_cy + 12.0,
-                        v_rad * 1.18,
-                        [0.0, 0.0, 0.0],
-                        0.60 * alpha,
-                    );
+                    // Soft drop shadow behind vinyl disc (fades cleanly as vinyl tucks into sleeve)
+                    let v_vis = v_out.clamp(0.0, 1.0);
+                    if v_vis > 0.01 {
+                        draw_radial_glow(
+                            rt,
+                            v_cx + 4.0,
+                            v_cy + 12.0,
+                            v_rad * 1.18,
+                            [0.0, 0.0, 0.0],
+                            0.60 * alpha * v_vis,
+                        );
+                    }
 
                     // Realistic 512x512 vinyl record texture with FIXED top-right light source (angle = 0.0)
                     // so the anisotropic specular reflection stays locked to the top-right light while the disc spins!
@@ -2868,7 +2926,13 @@ impl ExpandedPlayerRenderer {
                         bottom: v_cy + lbl_r,
                     };
                     if let Some(ref bmp) = self.cover_bitmap {
-                        draw_rounded_bitmap(rt, bmp, lbl_rect, lbl_r, self.vinyl_angle, alpha);
+                        let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                        if self.cover_fade < 1.0 {
+                            if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                                draw_rounded_bitmap(rt, prev_bmp, lbl_rect, lbl_r, self.vinyl_angle, alpha);
+                            }
+                        }
+                        draw_rounded_bitmap(rt, bmp, lbl_rect, lbl_r, self.vinyl_angle, alpha * cf);
                     } else if let Ok(ab) =
                         rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.85 * alpha), None)
                     {
@@ -2911,13 +2975,26 @@ impl ExpandedPlayerRenderer {
                 }
 
                 if let Some(ref bmp) = self.cover_bitmap {
+                    let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                    if self.cover_fade < 1.0 {
+                        if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                            draw_rounded_bitmap(
+                                rt,
+                                prev_bmp,
+                                art_rect,
+                                art_rad,
+                                if is_vinyl { self.vinyl_angle } else { 0.0 },
+                                alpha,
+                            );
+                        }
+                    }
                     draw_rounded_bitmap(
                         rt,
                         bmp,
                         art_rect,
                         art_rad,
                         if is_vinyl { self.vinyl_angle } else { 0.0 },
-                        alpha,
+                        alpha * cf,
                     );
                 } else {
                     if let Ok(ph) =

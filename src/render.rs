@@ -1199,6 +1199,8 @@ pub struct IslandRenderer {
     artist_fmt: IDWriteTextFormat,
     vpn_fmt: IDWriteTextFormat,
     cover_bitmap: Option<ID2D1Bitmap>,
+    prev_cover_bitmap: Option<ID2D1Bitmap>,
+    cover_fade: f32,
     cover_version: u64,
     smooth_accent: [f32; 3],
     smooth_secondary: [f32; 3],
@@ -1267,6 +1269,8 @@ impl IslandRenderer {
             artist_fmt,
             vpn_fmt,
             cover_bitmap: None,
+            prev_cover_bitmap: None,
+            cover_fade: 1.0,
             cover_version: 0,
             smooth_accent: [0.42, 0.74, 1.0],
             smooth_secondary: [0.14, 0.17, 0.25],
@@ -1527,10 +1531,26 @@ impl IslandRenderer {
             || (self.cover_bitmap.is_none() && media.cover_bytes.is_some())
         {
             self.cover_version = media.cover_version;
-            self.cover_bitmap = media
+            let new_bmp = media
                 .cover_bytes
                 .as_deref()
                 .and_then(|b| self.surface.decode_bitmap(b.as_slice()));
+            if new_bmp.is_some() {
+                if self.cover_bitmap.is_some() {
+                    self.prev_cover_bitmap = self.cover_bitmap.take();
+                    self.cover_fade = 0.0;
+                } else {
+                    self.prev_cover_bitmap = None;
+                    self.cover_fade = 1.0;
+                }
+                self.cover_bitmap = new_bmp;
+            }
+        }
+        if self.cover_fade < 1.0 {
+            self.cover_fade = (self.cover_fade + dt * 3.6).min(1.0);
+            if self.cover_fade >= 1.0 {
+                self.prev_cover_bitmap = None;
+            }
         }
 
         // Detect track change -> trigger macOS Dynamic Island bounce & vertical text glide!
@@ -2133,13 +2153,26 @@ impl IslandRenderer {
                 }
 
                 if let Some(ref bmp) = self.cover_bitmap {
+                    let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                    if self.cover_fade < 1.0 {
+                        if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                            draw_rounded_bitmap(
+                                rt,
+                                prev_bmp,
+                                art_rect,
+                                art_rad,
+                                if is_vinyl { self.vinyl_angle } else { 0.0 },
+                                1.0,
+                            );
+                        }
+                    }
                     draw_rounded_bitmap(
                         rt,
                         bmp,
                         art_rect,
                         art_rad,
                         if is_vinyl { self.vinyl_angle } else { 0.0 },
-                        1.0,
+                        cf,
                     );
                     if is_vinyl {
                         if let Ok(hole) =
