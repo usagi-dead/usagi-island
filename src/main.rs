@@ -1085,14 +1085,12 @@ fn render_tick() {
         // (prevents showing Like/Shuffle/Repeat on paused YouTube videos!)
         let src_low = media.source_display_name.to_lowercase();
         let b_low = bsnap.app_name.to_lowercase();
+        let br_low = bsnap.browser.to_lowercase();
+        let browser_match = !br_low.is_empty() && src_low.contains(&br_low);
         let bridge_matches = bsnap.connected
             && media.has_session
             && !b_low.is_empty()
-            && (src_low == b_low
-                || src_low.contains("firefox")
-                || src_low.contains("chrome")
-                || src_low.contains("edge")
-                || src_low.contains("brave"));
+            && (src_low == b_low || browser_match);
         if bridge_matches {
             media.bridge_connected = true;
             media.liked = bsnap.liked;

@@ -58,7 +58,11 @@
         repeat = st === "mixed" ? 2 : (st === "true" ? 1 : 0);
       }
     }
-    return { app, liked, shuffle, repeat, can_shuffle, can_repeat };
+    const ua = (navigator.userAgent || "").toLowerCase();
+    const browser = ua.includes("firefox") ? "firefox"
+      : (ua.includes("edg/") ? "edge"
+      : (ua.includes("opr/") ? "opera" : "chrome"));
+    return { app, browser, liked, shuffle, repeat, can_shuffle, can_repeat };
   }
 
   function findSoundCloudLikeBtn() {

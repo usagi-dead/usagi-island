@@ -13,6 +13,7 @@ pub const BRIDGE_WS_PORT: u16 = 41937;
 pub struct BridgeSnapshot {
     pub connected: bool,
     pub app_name: String,
+    pub browser: String,
     pub liked: bool,
     pub shuffle: bool,
     /// 0 = Off, 1 = List/All, 2 = Track/One
@@ -360,6 +361,9 @@ fn run_ws_server(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCo
                                 g.updated_at = Some(Instant::now());
                                 if let Some(a) = v.get("app").and_then(|x| x.as_str()) {
                                     g.app_name = a.to_string();
+                                }
+                                if let Some(br) = v.get("browser").and_then(|x| x.as_str()) {
+                                    g.browser = br.to_lowercase();
                                 }
                                 let held = g
                                     .hold_until
