@@ -47,6 +47,64 @@ impl VectorIcons {
         }
     }
 
+    /// Crisp vector Heart icon (hollow outline or filled when liked)
+    pub unsafe fn draw_heart(
+        &self,
+        factory: &ID2D1Factory,
+        rt: &ID2D1RenderTarget,
+        bounds: D2D_RECT_F,
+        size: f32,
+        filled: bool,
+        col: D2D1_COLOR_F,
+    ) {
+        let Ok(brush) = rt.CreateSolidColorBrush(&col, None) else {
+            return;
+        };
+        let Ok(path) = factory.CreatePathGeometry() else {
+            return;
+        };
+        let Ok(sink) = path.Open() else { return };
+
+        let bottom = Self::map(bounds, size, 12.0, 19.6);
+        let left_mid = Self::map(bounds, size, 3.4, 10.4);
+        let top_mid = Self::map(bounds, size, 12.0, 6.2);
+        let right_mid = Self::map(bounds, size, 20.6, 10.4);
+
+        sink.BeginFigure(bottom, D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: Self::map(bounds, size, 5.2, 15.2),
+            point2: Self::map(bounds, size, 3.0, 12.8),
+            point3: left_mid,
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: Self::map(bounds, size, 3.4, 5.2),
+            point2: Self::map(bounds, size, 9.2, 3.4),
+            point3: top_mid,
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: Self::map(bounds, size, 14.8, 3.4),
+            point2: Self::map(bounds, size, 20.6, 5.2),
+            point3: right_mid,
+        });
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: Self::map(bounds, size, 21.0, 12.8),
+            point2: Self::map(bounds, size, 18.8, 15.2),
+            point3: bottom,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        let _ = sink.Close();
+
+        if filled {
+            rt.FillGeometry(&path, &brush, None);
+        }
+        rt.DrawGeometry(
+            &path,
+            &brush,
+            ((size / 24.0) * 2.25).max(1.55),
+            &self.round_stroke,
+        );
+    }
+
     /// Crisp bold filled Play triangle matching Windhawk Screenshot 2
     pub unsafe fn draw_play(
         &self,

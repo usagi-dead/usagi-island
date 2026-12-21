@@ -538,6 +538,26 @@ impl VisFreqPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MiniLikePos {
+    #[default]
+    Off,
+    Left,
+    Right,
+}
+
+impl MiniLikePos {
+    pub const ALL: [MiniLikePos; 3] = [MiniLikePos::Off, MiniLikePos::Left, MiniLikePos::Right];
+    pub fn label(self) -> &'static str {
+        match self {
+            MiniLikePos::Off => "Выкл",
+            MiniLikePos::Left => "Слева от управления",
+            MiniLikePos::Right => "Справа от управления",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PopupVolumeStyle {
@@ -595,6 +615,7 @@ pub struct AppConfig {
     pub progress_bar_style: ProgressBarStyle,
     pub vinyl_mode: VinylMode,
     pub mini_vinyl: bool,
+    pub mini_like_pos: MiniLikePos,
     pub popup_vinyl: bool,
     pub progress_glow: bool,
     pub popup_progress_glow: bool,
@@ -666,6 +687,9 @@ pub struct AppConfig {
     pub hk_vol_up: String,
     pub hk_vol_down: String,
     pub hk_vol_mute: String,
+    pub hk_like: String,
+    pub hk_shuffle: String,
+    pub hk_repeat: String,
 
     /// VPN
     pub vpn_exe_path: String,
@@ -710,6 +734,7 @@ impl Default for AppConfig {
             progress_bar_style: ProgressBarStyle::BottomLine,
             vinyl_mode: VinylMode::Off,
             mini_vinyl: false,
+            mini_like_pos: MiniLikePos::Off,
             popup_vinyl: false,
             progress_glow: true,
             popup_progress_glow: true,
@@ -777,6 +802,9 @@ impl Default for AppConfig {
             hk_vol_up: "Ctrl+Alt+Up".to_string(),
             hk_vol_down: "Ctrl+Alt+Down".to_string(),
             hk_vol_mute: "Ctrl+Alt+M".to_string(),
+            hk_like: "Ctrl+Alt+L".to_string(),
+            hk_shuffle: "Ctrl+Alt+S".to_string(),
+            hk_repeat: "Ctrl+Alt+R".to_string(),
 
             vpn_exe_path: r"C:\Program Files\WireGuard\wireguard.exe".to_string(),
             vpn_conf_path: String::new(),
@@ -869,6 +897,7 @@ impl AppConfig {
                 self.show_progress_bar = true;
                 self.progress_bar_style = ProgressBarStyle::BackgroundFill;
                 self.mini_vinyl = true;
+                self.mini_like_pos = MiniLikePos::Left;
                 self.popup_vinyl = false;
                 self.progress_glow = true;
                 self.popup_progress_glow = true;
@@ -892,11 +921,11 @@ impl AppConfig {
                 self.popup_vis_placement = PopupVisPlacement::InsideFluentCard;
                 self.popup_vis_mode = VisualizerMode::Wave;
                 self.popup_vis_height = 120.0;
-                self.vis_sensitivity = 1.68;
+                self.vis_sensitivity = 1.30;
                 self.mini_vis_gain = 2.00;
                 self.popup_vis_gain = 1.50;
                 self.fs_vis_gain = 1.0;
-                self.vis_smoothing = 0.64;
+                self.vis_smoothing = 0.895;
                 self.vis_low_freq = 0.02;
                 self.vis_high_freq = 0.45;
                 self.vis_freq_preset = VisFreqPreset::BeatPunch;

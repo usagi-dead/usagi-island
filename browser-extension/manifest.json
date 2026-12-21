@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Usagi Island Bridge",
+  "version": "1.0.0",
+  "description": "Connects SoundCloud, Yandex Music, and Spotify web players to Usagi Island for Like, Shuffle, and Repeat controls.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://soundcloud.com/*",
+        "https://music.yandex.ru/*",
+        "https://music.yandex.com/*",
+        "https://open.spotify.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

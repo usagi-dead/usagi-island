@@ -60,6 +60,7 @@ pub enum PlayerHit {
     PrevSession,
     NextSession,
     Shuffle,
+    Like,
     Prev,
     PlayPause,
     Next,
@@ -79,6 +80,7 @@ pub struct PlayerZones {
     pub prev_session: D2D_RECT_F,
     pub next_session: D2D_RECT_F,
     pub shuffle: D2D_RECT_F,
+    pub like: D2D_RECT_F,
     pub prev: D2D_RECT_F,
     pub play_pause: D2D_RECT_F,
     pub next: D2D_RECT_F,
@@ -116,6 +118,8 @@ impl PlayerZones {
             PlayerHit::SeekBar
         } else if rect_contains(self.shuffle, x, y) {
             PlayerHit::Shuffle
+        } else if rect_contains(self.like, x, y) {
+            PlayerHit::Like
         } else if rect_contains(self.prev, x, y) {
             PlayerHit::Prev
         } else if rect_contains(self.play_pause, x, y) {
@@ -564,6 +568,14 @@ pub struct ExpandedPlayerRenderer {
     pub hov_rep: f32,
     pub hov_fs: f32,
     pub hov_set: f32,
+    pub hov_like: f32,
+    pub like_scale: Spring,
+    pub like_burst: f32,
+    pub bridge_t: f32,
+    pub vis_fade: f32,
+    pub smooth_ratio: f32,
+    pub seek_hold_until: Option<std::time::Instant>,
+    last_liked: bool,
     pub marquee: MarqueeState,
     last_track_sig: String,
 
@@ -687,10 +699,27 @@ impl ExpandedPlayerRenderer {
             hov_rep: 0.0,
             hov_fs: 0.0,
             hov_set: 0.0,
+            hov_like: 0.0,
+            like_scale: Spring::new(1.0),
+            like_burst: 1.0,
+            bridge_t: 0.0,
+            vis_fade: 0.0,
+            smooth_ratio: 0.0,
+            seek_hold_until: None,
+            last_liked: false,
             marquee: MarqueeState::default(),
             last_track_sig: String::new(),
             zones: PlayerZones::default(),
         })
+    }
+
+    pub fn trigger_like_anim(&mut self, will_like: bool) {
+        if will_like {
+            self.like_scale.impulse(5.2);
+            self.like_burst = 0.0;
+        } else {
+            self.like_scale.impulse(-2.8);
+        }
     }
 
     pub fn capture_backdrop(&mut self, sx: i32, sy: i32, sw: i32, sh: i32) {
@@ -926,6 +955,29 @@ impl ExpandedPlayerRenderer {
         self.hov_rep = lerp(self.hov_rep, if hover == PlayerHit::Repeat { 1.0 } else { 0.0 }, hr);
         self.hov_fs = lerp(self.hov_fs, if hover == PlayerHit::ToggleFullscreen { 1.0 } else { 0.0 }, hr);
         self.hov_set = lerp(self.hov_set, if hover == PlayerHit::OpenSettings { 1.0 } else { 0.0 }, hr);
+        self.hov_like = lerp(self.hov_like, if hover == PlayerHit::Like { 1.0 } else { 0.0 }, hr);
+        let target_bt = if media.bridge_connected { 1.0 } else { 0.0 };
+        self.bridge_t = lerp(self.bridge_t, target_bt, (dt * 11.0).clamp(0.04, 0.35));
+        let target_vf = if media.is_playing { 1.0 } else { 0.0 };
+        self.vis_fade = lerp(self.vis_fade, target_vf, (dt * 7.5).clamp(0.03, 0.30));
+        let target_ratio = media.progress_ratio().clamp(0.0, 1.0);
+        if let Some(r) = scrub_override {
+            self.smooth_ratio = (r as f32).clamp(0.0, 1.0);
+            self.seek_hold_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(650));
+        } else if let Some(until) = self.seek_hold_until {
+            if std::time::Instant::now() >= until || (target_ratio - self.smooth_ratio).abs() < 0.03 {
+                self.seek_hold_until = None;
+                self.smooth_ratio = lerp(self.smooth_ratio, target_ratio, (dt * 12.0).clamp(0.05, 0.40));
+            }
+        } else {
+            self.smooth_ratio = lerp(self.smooth_ratio, target_ratio, (dt * 12.0).clamp(0.05, 0.40));
+        }
+        self.last_liked = media.liked;
+        self.like_scale.target = if hover == PlayerHit::Like { 1.14 } else { 1.0 };
+        self.like_scale.step(dt, prof, spd * 1.25, bnc);
+        if self.like_burst < 1.0 {
+            self.like_burst = (self.like_burst + dt * 2.4).min(1.0);
+        }
 
         let phys_w = (win_rect.right - win_rect.left).max(1);
         let phys_h = (win_rect.bottom - win_rect.top).max(1);
@@ -1449,7 +1501,7 @@ impl ExpandedPlayerRenderer {
                         rt.FillRoundedRectangle(&f_rr, &fb);
                     }
                     if cfg.popup_vis_placement == PopupVisPlacement::InsideFluentCard
-                        && media.is_playing
+                        && self.vis_fade > 0.01
                     {
                         with_rounded_clip(factory, rt, fluent_card_rc, 14.0, || {
                             let vm = if cfg.popup_vis_mode == VisualizerMode::Off {
@@ -1471,7 +1523,7 @@ impl ExpandedPlayerRenderer {
                                     bottom: fluent_card_rc.bottom,
                                 },
                                 acc,
-                                cfg.vis_opacity * 0.42 * alpha,
+                                cfg.vis_opacity * 0.42 * alpha * self.vis_fade,
                                 cfg.vis_sensitivity * if is_fs { cfg.fs_vis_gain } else { cfg.popup_vis_gain },
                             );
                         });
@@ -1635,7 +1687,7 @@ impl ExpandedPlayerRenderer {
                 };
                 let ratio = scrub_override
                     .map(|r| r.clamp(0.0, 1.0) as f32)
-                    .unwrap_or_else(|| media.progress_ratio());
+                    .unwrap_or(self.smooth_ratio);
                 let sh_t = self.seek_hover_spring.value.clamp(0.0, 1.2);
                 let track_h = 4.2 + 1.8 * sh_t;
 
@@ -1787,57 +1839,138 @@ impl ExpandedPlayerRenderer {
                     );
                 }
 
-                // 4) Bottom Transport Row: `Shuffle  |◀  ( ▶ )  ▶|  Repeat`
+                // 4) Bottom Transport Row: smooth morph between 4-icon and 7-icon symmetric layout!
                 let ctrl_cy = seek_y + 56.0;
                 let cx = (inner_l + inner_r) * 0.5;
-                let play_sz = 50.0f32;
-                let side_sz = 36.0f32;
-                let aux_sz = 32.0f32;
+                let bt = self.bridge_t.clamp(0.0, 1.0);
+                let show_shuf_rep = bt > 0.02;
+                let ba = alpha * bt;
+                let bsc = 0.72 + 0.28 * bt;
+
+                let p_sz = 50.0 + (44.0 - 50.0) * bt;
+                let s_sz = 36.0 + (30.0 - 36.0) * bt;
+                let gap_s = 18.0 + (10.0 - 18.0) * bt;
+                let a_sz = 26.0f32;
+                let gap_a = 8.0 * bt;
 
                 let play_r = D2D_RECT_F {
-                    left: cx - play_sz * 0.5,
-                    top: ctrl_cy - play_sz * 0.5,
-                    right: cx + play_sz * 0.5,
-                    bottom: ctrl_cy + play_sz * 0.5,
+                    left: cx - p_sz * 0.5,
+                    top: ctrl_cy - p_sz * 0.5,
+                    right: cx + p_sz * 0.5,
+                    bottom: ctrl_cy + p_sz * 0.5,
                 };
                 let prev_r = D2D_RECT_F {
-                    left: play_r.left - 18.0 - side_sz,
-                    top: ctrl_cy - side_sz * 0.5,
-                    right: play_r.left - 18.0,
-                    bottom: ctrl_cy + side_sz * 0.5,
+                    left: play_r.left - gap_s - s_sz,
+                    top: ctrl_cy - s_sz * 0.5,
+                    right: play_r.left - gap_s,
+                    bottom: ctrl_cy + s_sz * 0.5,
                 };
                 let next_r = D2D_RECT_F {
-                    left: play_r.right + 18.0,
-                    top: ctrl_cy - side_sz * 0.5,
-                    right: play_r.right + 18.0 + side_sz,
-                    bottom: ctrl_cy + side_sz * 0.5,
+                    left: play_r.right + gap_s,
+                    top: ctrl_cy - s_sz * 0.5,
+                    right: play_r.right + gap_s + s_sz,
+                    bottom: ctrl_cy + s_sz * 0.5,
                 };
                 let shuf_r = D2D_RECT_F {
-                    left: prev_r.left - 14.0 - aux_sz,
-                    top: ctrl_cy - aux_sz * 0.5,
-                    right: prev_r.left - 14.0,
-                    bottom: ctrl_cy + aux_sz * 0.5,
+                    left: prev_r.left - gap_a - a_sz,
+                    top: ctrl_cy - a_sz * 0.5,
+                    right: prev_r.left - gap_a,
+                    bottom: ctrl_cy + a_sz * 0.5,
                 };
                 let rep_r = D2D_RECT_F {
-                    left: next_r.right + 14.0,
-                    top: ctrl_cy - aux_sz * 0.5,
-                    right: next_r.right + 14.0 + aux_sz,
-                    bottom: ctrl_cy + aux_sz * 0.5,
+                    left: next_r.right + gap_a,
+                    top: ctrl_cy - a_sz * 0.5,
+                    right: next_r.right + gap_a + a_sz,
+                    bottom: ctrl_cy + a_sz * 0.5,
                 };
-
-                let show_shuf_rep = false;
                 zones.play_pause = play_r;
                 zones.prev = prev_r;
                 zones.next = next_r;
                 if show_shuf_rep {
-                    zones.shuffle = shuf_r;
-                    zones.repeat = rep_r;
+                    if media.bridge_connected {
+                        if media.can_shuffle {
+                            zones.shuffle = shuf_r;
+                        }
+                        if media.can_repeat {
+                            zones.repeat = rep_r;
+                        }
+                    }
+                    // Like (Heart) on the far LEFT, mirroring Volume on the far RIGHT!
+                    let like_cx = inner_l + 14.0 - (1.0 - bt) * 6.0;
+                    let like_r = D2D_RECT_F {
+                        left: like_cx - 14.0,
+                        top: ctrl_cy - 14.0,
+                        right: like_cx + 14.0,
+                        bottom: ctrl_cy + 14.0,
+                    };
+                    if media.bridge_connected {
+                        zones.like = like_r;
+                    }
+                    // Hover plate
+                    if self.hov_like > 0.01 {
+                        let lrr = D2D1_ROUNDED_RECT {
+                            rect: like_r,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        };
+                        if let Ok(hb) = rt.CreateSolidColorBrush(
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.10 * self.hov_like * ba),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(&lrr, &hb);
+                        }
+                    }
+                    // Immersive particle burst & crimson glow when liked!
+                    if self.like_burst < 0.99 {
+                        let lbt = self.like_burst;
+                        let ease = 1.0 - (1.0 - lbt).powi(3);
+                        let fade = (1.0 - lbt).max(0.0) * ba;
+                        draw_radial_glow(
+                            rt,
+                            like_cx,
+                            ctrl_cy,
+                            10.0 + 16.0 * ease,
+                            [0.98, 0.25, 0.38],
+                            0.42 * fade,
+                        );
+                        if let Ok(pb) = rt.CreateSolidColorBrush(&color(1.0, 0.36, 0.48, fade), None) {
+                            for k in 0..6 {
+                                let ang = (k as f32) * (std::f32::consts::TAU / 6.0) - 0.3;
+                                let dist = 6.0 + 14.0 * ease;
+                                let pr = (2.1 * (1.0 - lbt)).max(0.4);
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: like_cx + ang.cos() * dist,
+                                            y: ctrl_cy + ang.sin() * dist,
+                                        },
+                                        radiusX: pr,
+                                        radiusY: pr,
+                                    },
+                                    &pb,
+                                );
+                            }
+                        }
+                    }
+                    let l_col = if media.liked {
+                        color(0.96, 0.28, 0.38, ba)
+                    } else {
+                        color(
+                            fg_rgb[0],
+                            fg_rgb[1],
+                            fg_rgb[2],
+                            (0.65 + 0.32 * self.hov_like) * ba,
+                        )
+                    };
+                    let l_sz = (15.5 * self.like_scale.value * bsc).clamp(9.0, 22.0);
+                    icons.draw_heart(factory, rt, like_r, l_sz, media.liked, l_col);
                 }
 
                 // Translucent frosted glass Play/Pause button with smooth radial gradient bloom halo!
                 let play_sr = scale_rect_about_center(play_r, self.play_btn_scale.value);
+                let play_cx = (play_sr.left + play_sr.right) * 0.5;
                 let play_rad = (play_sr.right - play_sr.left) * 0.5;
-                let halo_r = play_sz * 0.5 + 14.0;
+                let halo_r = (play_r.right - play_r.left) * 0.5 + 14.0;
                 let h_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.45,
@@ -1858,7 +1991,7 @@ impl ExpandedPlayerRenderer {
                     D2D1_EXTEND_MODE_CLAMP,
                 ) {
                     let rp = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: D2D_POINT_2F { x: cx, y: ctrl_cy },
+                        center: D2D_POINT_2F { x: play_cx, y: ctrl_cy },
                         gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
                         radiusX: halo_r,
                         radiusY: halo_r,
@@ -1866,7 +1999,7 @@ impl ExpandedPlayerRenderer {
                     if let Ok(rb) = rt.CreateRadialGradientBrush(&rp, None, &gs) {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cx, y: ctrl_cy },
+                                point: D2D_POINT_2F { x: play_cx, y: ctrl_cy },
                                 radiusX: halo_r,
                                 radiusY: halo_r,
                             },
@@ -1890,7 +2023,7 @@ impl ExpandedPlayerRenderer {
                 if let Ok(pb) = rt.CreateSolidColorBrush(&play_bg, None) {
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: ctrl_cy },
+                            point: D2D_POINT_2F { x: play_cx, y: ctrl_cy },
                             radiusX: play_rad,
                             radiusY: play_rad,
                         },
@@ -1903,7 +2036,7 @@ impl ExpandedPlayerRenderer {
                 ) {
                     rt.DrawEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: ctrl_cy },
+                            point: D2D_POINT_2F { x: play_cx, y: ctrl_cy },
                             radiusX: play_rad,
                             radiusY: play_rad,
                         },
@@ -1979,9 +2112,9 @@ impl ExpandedPlayerRenderer {
                 );
 
                 if show_shuf_rep {
-                    if media.shuffle_active {
+                    if media.can_shuffle && media.shuffle_active {
                         if let Ok(ab) = rt.CreateSolidColorBrush(
-                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * alpha),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * ba),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -1994,8 +2127,10 @@ impl ExpandedPlayerRenderer {
                             );
                         }
                     }
-                    let shuf_col = if media.shuffle_active {
-                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha)
+                    let shuf_col = if !media.can_shuffle {
+                        color(fg_muted[0], fg_muted[1], fg_muted[2], 0.22 * ba)
+                    } else if media.shuffle_active {
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], ba)
                     } else {
                         color(
                             fg_muted[0],
@@ -2005,14 +2140,14 @@ impl ExpandedPlayerRenderer {
                                 0.95
                             } else {
                                 0.55
-                            }) * alpha,
+                            }) * ba,
                         )
                     };
-                    icons.draw_shuffle(factory, rt, shuf_r, 17.0, shuf_col);
+                    icons.draw_shuffle(factory, rt, shuf_r, 17.0 * bsc, shuf_col);
 
-                    if media.repeat_mode > 0 {
+                    if media.can_repeat && media.repeat_mode > 0 {
                         if let Ok(ab) = rt.CreateSolidColorBrush(
-                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * alpha),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * ba),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -2025,8 +2160,10 @@ impl ExpandedPlayerRenderer {
                             );
                         }
                     }
-                    let rep_col = if media.repeat_mode > 0 {
-                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha)
+                    let rep_col = if !media.can_repeat {
+                        color(fg_muted[0], fg_muted[1], fg_muted[2], 0.22 * ba)
+                    } else if media.repeat_mode > 0 {
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], ba)
                     } else {
                         color(
                             fg_muted[0],
@@ -2036,10 +2173,10 @@ impl ExpandedPlayerRenderer {
                                 0.95
                             } else {
                                 0.55
-                            }) * alpha,
+                            }) * ba,
                         )
                     };
-                    icons.draw_repeat(factory, rt, rep_r, 17.0, rep_col);
+                    icons.draw_repeat(factory, rt, rep_r, 17.0 * bsc, rep_col);
                     if media.repeat_mode == 2 {
                         if let Ok(bb) = rt.CreateSolidColorBrush(&rep_col, None) {
                             let one: Vec<u16> = "1".encode_utf16().collect();
@@ -3020,7 +3157,7 @@ impl ExpandedPlayerRenderer {
                 };
                 let ratio = scrub_override
                     .map(|r| r.clamp(0.0, 1.0) as f32)
-                    .unwrap_or_else(|| media.progress_ratio());
+                    .unwrap_or(self.smooth_ratio);
                 let sh_t = self.seek_hover_spring.value.clamp(0.0, 1.2);
                 let track_h = 4.2 + 2.0 * sh_t;
 
@@ -3164,27 +3301,106 @@ impl ExpandedPlayerRenderer {
                     right: next_r.right + gap + aux_sz,
                     bottom: y + aux_sz * 0.5,
                 };
-                let show_shuf_rep = false;
+                let show_shuf_rep = self.bridge_t > 0.02;
+                let fs_bt = self.bridge_t.clamp(0.0, 1.0);
+                let fs_ba = alpha * fs_bt;
+                let fs_bsc = 0.78 + 0.22 * fs_bt;
                 zones.play_pause = play_r;
                 zones.prev = prev_r;
                 zones.next = next_r;
                 if show_shuf_rep {
-                    zones.shuffle = shuf_r;
-                    zones.repeat = rep_r;
+                    if media.bridge_connected {
+                        if media.can_shuffle {
+                            zones.shuffle = shuf_r;
+                        }
+                        if media.can_repeat {
+                            zones.repeat = rep_r;
+                        }
+                    }
+                    // Like (Heart) on the far left of the Fullscreen controls row, mirroring Volume on the far right!
+                    let like_cx = bl + 18.0;
+                    let like_r = D2D_RECT_F {
+                        left: like_cx - 18.0,
+                        top: y - 18.0,
+                        right: like_cx + 18.0,
+                        bottom: y + 18.0,
+                    };
+                    if media.bridge_connected {
+                        zones.like = like_r;
+                    }
+                    if self.hov_like > 0.01 {
+                        if let Ok(hb) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, 0.12 * self.hov_like * fs_ba),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: like_r,
+                                    radiusX: 10.0,
+                                    radiusY: 10.0,
+                                },
+                                &hb,
+                            );
+                        }
+                    }
+                    if self.like_burst < 0.99 {
+                        let lbt = self.like_burst;
+                        let ease = 1.0 - (1.0 - lbt).powi(3);
+                        let fade = (1.0 - lbt).max(0.0) * fs_ba;
+                        draw_radial_glow(
+                            rt,
+                            like_cx,
+                            y,
+                            12.0 + 20.0 * ease,
+                            [0.98, 0.25, 0.38],
+                            0.45 * fade,
+                        );
+                        if let Ok(pb) = rt.CreateSolidColorBrush(&color(1.0, 0.36, 0.48, fade), None) {
+                            for k in 0..6 {
+                                let ang = (k as f32) * (std::f32::consts::TAU / 6.0) - 0.3;
+                                let dist = 8.0 + 18.0 * ease;
+                                let pr = (2.4 * (1.0 - lbt)).max(0.5);
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: like_cx + ang.cos() * dist,
+                                            y: y + ang.sin() * dist,
+                                        },
+                                        radiusX: pr,
+                                        radiusY: pr,
+                                    },
+                                    &pb,
+                                );
+                            }
+                        }
+                    }
+                    let l_col = if media.liked {
+                        color(0.96, 0.28, 0.38, fs_ba)
+                    } else {
+                        color(1.0, 1.0, 1.0, (0.65 + 0.32 * self.hov_like) * fs_ba)
+                    };
+                    let l_sz = (20.0 * self.like_scale.value * fs_bsc).clamp(13.0, 28.0);
+                    icons.draw_heart(factory, rt, like_r, l_sz, media.liked, l_col);
                 }
 
+                // Unified Play/Pause button matching Popup Player's dark frosted glass + accent ring
                 let play_sr = scale_rect_about_center(play_r, self.play_btn_scale.value);
                 let fs_play_rad = (play_sr.right - play_sr.left) * 0.5;
                 draw_radial_glow(
                     rt,
                     cx,
                     y,
-                    play_sz * 0.5 + 20.0,
+                    play_sz * 0.5 + 18.0,
                     acc,
-                    0.28 * alpha,
+                    0.26 * alpha,
                 );
                 if let Ok(pb) = rt.CreateSolidColorBrush(
-                    &color(1.0, 1.0, 1.0, (if hover == PlayerHit::PlayPause { 0.22 } else { 0.13 }) * alpha),
+                    &color(
+                        0.06,
+                        0.07,
+                        0.10,
+                        (0.52 + 0.12 * self.hov_play) * alpha,
+                    ),
                     None,
                 ) {
                     rt.FillEllipse(
@@ -3197,7 +3413,12 @@ impl ExpandedPlayerRenderer {
                     );
                 }
                 if let Ok(pring) = rt.CreateSolidColorBrush(
-                    &color(acc[0], acc[1], acc[2], (if hover == PlayerHit::PlayPause { 0.95 } else { 0.78 }) * alpha),
+                    &color(
+                        acc[0],
+                        acc[1],
+                        acc[2],
+                        (0.76 + 0.22 * self.hov_play) * alpha,
+                    ),
                     None,
                 ) {
                     rt.DrawEllipse(
@@ -3221,6 +3442,24 @@ impl ExpandedPlayerRenderer {
                     color(1.0, 1.0, 1.0, alpha),
                 );
 
+                // Hover plates for Prev / Next
+                for (r, hv) in [(prev_r, self.hov_prev), (next_r, self.hov_next)] {
+                    if hv > 0.01 {
+                        if let Ok(hb) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, 0.12 * hv * alpha),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: r,
+                                    radiusX: 11.0,
+                                    radiusY: 11.0,
+                                },
+                                &hb,
+                            );
+                        }
+                    }
+                }
                 let prev_sr = scale_rect_about_center(prev_r, self.prev_btn_scale.value);
                 let next_sr = scale_rect_about_center(next_r, self.next_btn_scale.value);
                 let s_icon_sz = if is_fs { 22.0 } else { 18.0 };
@@ -3230,7 +3469,7 @@ impl ExpandedPlayerRenderer {
                     prev_sr,
                     s_icon_sz * self.prev_btn_scale.value,
                     false,
-                    color(1.0, 1.0, 1.0, 0.94 * alpha),
+                    color(1.0, 1.0, 1.0, (0.86 + 0.14 * self.hov_prev) * alpha),
                 );
                 icons.draw_skip(
                     factory,
@@ -3238,32 +3477,92 @@ impl ExpandedPlayerRenderer {
                     next_sr,
                     s_icon_sz * self.next_btn_scale.value,
                     true,
-                    color(1.0, 1.0, 1.0, 0.94 * alpha),
+                    color(1.0, 1.0, 1.0, (0.86 + 0.14 * self.hov_next) * alpha),
                 );
 
                 if show_shuf_rep {
+                    if media.can_shuffle && (media.shuffle_active || self.hov_shuf > 0.01) {
+                        let a_bg = if media.shuffle_active {
+                            0.16
+                        } else {
+                            0.11 * self.hov_shuf
+                        };
+                        if let Ok(ab) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, a_bg * fs_ba),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: shuf_r,
+                                    radiusX: 10.0,
+                                    radiusY: 10.0,
+                                },
+                                &ab,
+                            );
+                        }
+                    }
+                    let fs_shuf_col = if !media.can_shuffle {
+                        color(1.0, 1.0, 1.0, 0.22 * fs_ba)
+                    } else if media.shuffle_active {
+                        color(acc[0], acc[1], acc[2], fs_ba)
+                    } else {
+                        color(1.0, 1.0, 1.0, (0.55 + 0.40 * self.hov_shuf) * fs_ba)
+                    };
                     icons.draw_shuffle(
                         factory,
                         rt,
                         shuf_r,
-                        if is_fs { 19.0 } else { 16.5 },
-                        if media.shuffle_active {
-                            color(acc[0], acc[1], acc[2], alpha)
-                        } else {
-                            color(1.0, 1.0, 1.0, 0.55 * alpha)
-                        },
+                        (if is_fs { 19.0 } else { 16.5 }) * fs_bsc,
+                        fs_shuf_col,
                     );
+
+                    if media.can_repeat && (media.repeat_mode > 0 || self.hov_rep > 0.01) {
+                        let a_bg = if media.repeat_mode > 0 {
+                            0.16
+                        } else {
+                            0.11 * self.hov_rep
+                        };
+                        if let Ok(ab) = rt.CreateSolidColorBrush(
+                            &color(1.0, 1.0, 1.0, a_bg * fs_ba),
+                            None,
+                        ) {
+                            rt.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: rep_r,
+                                    radiusX: 10.0,
+                                    radiusY: 10.0,
+                                },
+                                &ab,
+                            );
+                        }
+                    }
+                    let fs_rep_col = if !media.can_repeat {
+                        color(1.0, 1.0, 1.0, 0.22 * fs_ba)
+                    } else if media.repeat_mode > 0 {
+                        color(acc[0], acc[1], acc[2], fs_ba)
+                    } else {
+                        color(1.0, 1.0, 1.0, (0.55 + 0.40 * self.hov_rep) * fs_ba)
+                    };
                     icons.draw_repeat(
                         factory,
                         rt,
                         rep_r,
-                        if is_fs { 19.0 } else { 16.5 },
-                        if media.repeat_mode > 0 {
-                            color(acc[0], acc[1], acc[2], alpha)
-                        } else {
-                            color(1.0, 1.0, 1.0, 0.55 * alpha)
-                        },
+                        (if is_fs { 19.0 } else { 16.5 }) * fs_bsc,
+                        fs_rep_col,
                     );
+                    if media.can_repeat && media.repeat_mode == 2 {
+                        if let Ok(bb) = rt.CreateSolidColorBrush(&fs_rep_col, None) {
+                            let one: Vec<u16> = "1".encode_utf16().collect();
+                            rt.DrawText(
+                                &one,
+                                &self.badge_fmt,
+                                &rep_r,
+                                &bb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                    }
                 }
 
                 // Side-sliding Volume Pill pinned on the right edge of the transport row (slides out to the right!)

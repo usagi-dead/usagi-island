@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod anim;
+mod bridge;
 mod config;
 mod hd_cover;
 mod hotkeys;
@@ -64,7 +65,8 @@ use anim::FrameClock;
 use config::{AnchorEdge, AnimationProfile, AppConfig, PopupPlacement, PositionMode, VisualStyle};
 use hotkeys::{
     apply_hotkeys, format_vk_combo, unregister_all, HK_ID_FULLSCREEN, HK_ID_NEXT,
-    HK_ID_PLAY_PAUSE, HK_ID_PREV, HK_ID_VOL_DOWN, HK_ID_VOL_MUTE, HK_ID_VOL_UP,
+    HK_ID_LIKE, HK_ID_PLAY_PAUSE, HK_ID_PREV, HK_ID_REPEAT, HK_ID_SHUFFLE, HK_ID_VOL_DOWN,
+    HK_ID_VOL_MUTE, HK_ID_VOL_UP,
 };
 use media::{MediaCommand, MediaController};
 use menu_window::{ContextMenuRenderer, MenuAction, MENU_DIP_H, MENU_DIP_W};
@@ -111,6 +113,7 @@ struct AppState {
     clock: FrameClock,
     cfg: AppConfig,
     media: MediaController,
+    bridge: bridge::MediaBridge,
     updater: updater::UpdaterState,
     vis: AudioVisualizer,
     renderer: IslandRenderer,
@@ -1076,7 +1079,28 @@ fn render_tick() {
         let Some(app) = borrow.as_mut() else { return };
 
         let dt = app.clock.tick();
-        let media = app.media.snapshot();
+        let mut media = app.media.snapshot();
+        let bsnap = app.bridge.snapshot_for(&media.source_display_name);
+        // Only activate bridge controls when the active SMTC session actually matches the bridge app
+        // (prevents showing Like/Shuffle/Repeat on paused YouTube videos!)
+        let src_low = media.source_display_name.to_lowercase();
+        let b_low = bsnap.app_name.to_lowercase();
+        let bridge_matches = bsnap.connected
+            && media.has_session
+            && !b_low.is_empty()
+            && (src_low == b_low
+                || src_low.contains("firefox")
+                || src_low.contains("chrome")
+                || src_low.contains("edge")
+                || src_low.contains("brave"));
+        if bridge_matches {
+            media.bridge_connected = true;
+            media.liked = bsnap.liked;
+            media.shuffle_active = bsnap.shuffle;
+            media.repeat_mode = bsnap.repeat;
+            media.can_shuffle = bsnap.can_shuffle;
+            media.can_repeat = bsnap.can_repeat;
+        }
 
         // Adaptive FPS throttling to keep live CPU usage ultra-low:
         // - Active UI (Popup / Fullscreen / Settings / Menu / Hover / Drag): full 60 FPS
@@ -1346,6 +1370,37 @@ unsafe extern "system" fn island_wnd_proc(
                             PlayerMode::Fullscreen
                         });
                     }
+                    HK_ID_LIKE => {
+                        let msnap = app.media.snapshot();
+                        let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                        app.bridge
+                            .send_for(&msnap.source_display_name, bridge::BridgeCommand::ToggleLike);
+                        app.renderer.trigger_hud(render::HudKind::Like(!snap.liked));
+                    }
+                    HK_ID_SHUFFLE => {
+                        let msnap = app.media.snapshot();
+                        let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                        if snap.can_shuffle {
+                            app.bridge.send_for(
+                                &msnap.source_display_name,
+                                bridge::BridgeCommand::ToggleShuffle,
+                            );
+                            app.renderer
+                                .trigger_hud(render::HudKind::Shuffle(!snap.shuffle));
+                        }
+                    }
+                    HK_ID_REPEAT => {
+                        let msnap = app.media.snapshot();
+                        let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                        if snap.can_repeat {
+                            app.bridge.send_for(
+                                &msnap.source_display_name,
+                                bridge::BridgeCommand::ToggleRepeat,
+                            );
+                            app.renderer
+                                .trigger_hud(render::HudKind::Repeat((snap.repeat + 1) % 3));
+                        }
+                    }
                     HK_ID_VOL_MUTE => {
                         let snap = app.media.snapshot();
                         let cur = snap.app_volume.unwrap_or(1.0);
@@ -1358,6 +1413,7 @@ unsafe extern "system" fn island_wnd_proc(
                             0.5
                         };
                         app.media.send(MediaCommand::SetVolume(nv));
+                        app.renderer.trigger_hud(render::HudKind::Volume(nv));
                         if !snap.source_display_name.is_empty() {
                             app.cfg
                                 .saved_app_volumes
@@ -1371,6 +1427,7 @@ unsafe extern "system" fn island_wnd_proc(
                         let delta = if (wparam.0 as i32) == HK_ID_VOL_UP { 0.05 } else { -0.05 };
                         let nv = (cur + delta).clamp(0.0, 1.0);
                         app.media.send(MediaCommand::SetVolume(nv));
+                        app.renderer.trigger_hud(render::HudKind::Volume(nv));
                         if !snap.source_display_name.is_empty() {
                             app.cfg
                                 .saved_app_volumes
@@ -1606,6 +1663,15 @@ unsafe extern "system" fn island_wnd_proc(
                             let conf = app.cfg.vpn_conf_path.clone();
                             let cfg_clone = app.cfg.clone();
                             std::thread::spawn(move || vpn::toggle_vpn_with_cfg(&cfg_clone));
+                        }
+                        HitZone::Like => {
+                            let msnap = app.media.snapshot();
+                            let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                            app.bridge.send_for(
+                                &msnap.source_display_name,
+                                bridge::BridgeCommand::ToggleLike,
+                            );
+                            app.renderer.trigger_like_anim(!snap.liked);
                         }
                         HitZone::None => {}
                     }
@@ -1884,10 +1950,25 @@ unsafe extern "system" fn player_wnd_proc(
                         next_mode = Some((app.hwnd_island, nm));
                     }
                     PlayerHit::OpenSettings => open_st = Some(app.hwnd_island),
+                    PlayerHit::Like => {
+                        app.suppress_popup_close_until =
+                            Some(Instant::now() + Duration::from_millis(800));
+                        let msnap = app.media.snapshot();
+                        let snap = app.bridge.snapshot_for(&msnap.source_display_name);
+                        app.bridge
+                            .send_for(&msnap.source_display_name, bridge::BridgeCommand::ToggleLike);
+                        app.player_renderer.trigger_like_anim(!snap.liked);
+                    }
                     PlayerHit::Shuffle => {
                         app.suppress_popup_close_until =
                             Some(Instant::now() + Duration::from_millis(800));
-                        app.media.send(MediaCommand::ToggleShuffle);
+                        let msnap = app.media.snapshot();
+                        if app.bridge.snapshot_for(&msnap.source_display_name).can_shuffle {
+                            app.bridge.send_for(
+                                &msnap.source_display_name,
+                                bridge::BridgeCommand::ToggleShuffle,
+                            );
+                        }
                     }
                     PlayerHit::Prev => app.media.send(MediaCommand::Previous),
                     PlayerHit::PlayPause => app.media.send(MediaCommand::TogglePlayPause),
@@ -1895,7 +1976,13 @@ unsafe extern "system" fn player_wnd_proc(
                     PlayerHit::Repeat => {
                         app.suppress_popup_close_until =
                             Some(Instant::now() + Duration::from_millis(800));
-                        app.media.send(MediaCommand::CycleRepeat);
+                        let msnap = app.media.snapshot();
+                        if app.bridge.snapshot_for(&msnap.source_display_name).can_repeat {
+                            app.bridge.send_for(
+                                &msnap.source_display_name,
+                                bridge::BridgeCommand::ToggleRepeat,
+                            );
+                        }
                     }
                     _ => {}
                 }
@@ -2360,6 +2447,23 @@ app.studio_renderer.target_scroll_y = 0.0;
                         app.cfg.gpu_acceleration = !app.cfg.gpu_acceleration;
                         let _ = app.cfg.save();
                     }
+                    StudioControl::SetMiniLikePos(p) => {
+                        app.cfg.mini_like_pos = p;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::OpenExtensionFolder => {
+                        let _ = bridge::install_extension_helper();
+                        app.studio_renderer.bridge_ext_label =
+                            Some("Путь скопирован ✓".to_string());
+                    }
+                    StudioControl::PatchDesktopShortcuts => {
+                        let n = bridge::patch_desktop_shortcuts();
+                        app.studio_renderer.bridge_patch_label = Some(if n > 0 {
+                            format!("Готово ({}) ✓", n)
+                        } else {
+                            "Уже готово ✓".to_string()
+                        });
+                    }
                     StudioControl::TogglePopupVolume => {
                         app.cfg.popup_show_volume = !app.cfg.popup_show_volume;
                         let _ = app.cfg.save();
@@ -2641,6 +2745,9 @@ app.studio_renderer.target_scroll_y = 0.0;
                             HotkeySlot::VolUp => app.cfg.hk_vol_up = def.hk_vol_up,
                             HotkeySlot::VolDown => app.cfg.hk_vol_down = def.hk_vol_down,
                             HotkeySlot::VolMute => app.cfg.hk_vol_mute = def.hk_vol_mute,
+                            HotkeySlot::Like => app.cfg.hk_like = def.hk_like,
+                            HotkeySlot::Shuffle => app.cfg.hk_shuffle = def.hk_shuffle,
+                            HotkeySlot::Repeat => app.cfg.hk_repeat = def.hk_repeat,
                         }
                         apply_hotkeys(app.hwnd_island, &app.cfg);
                         let _ = app.cfg.save();
@@ -2775,6 +2882,9 @@ app.studio_renderer.target_scroll_y = 0.0;
                             HotkeySlot::VolUp => app.cfg.hk_vol_up = combo,
                             HotkeySlot::VolDown => app.cfg.hk_vol_down = combo,
                             HotkeySlot::VolMute => app.cfg.hk_vol_mute = combo,
+                            HotkeySlot::Like => app.cfg.hk_like = combo,
+                            HotkeySlot::Shuffle => app.cfg.hk_shuffle = combo,
+                            HotkeySlot::Repeat => app.cfg.hk_repeat = combo,
                         }
                         app.studio_recording_hk = None;
                         app.cfg.enable_hotkeys = true;
@@ -3102,6 +3212,7 @@ fn main() {
         }
 
         let media = MediaController::start();
+        let bridge = bridge::MediaBridge::start();
         let updater_state = updater::UpdaterState::new();
         if cfg.auto_check_updates {
             let repo_bg = cfg.update_repo.clone();
@@ -3127,6 +3238,7 @@ fn main() {
                 clock: FrameClock::new(),
                 cfg,
                 media,
+                bridge,
                 updater: updater_state,
                 vis,
                 renderer,

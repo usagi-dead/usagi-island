@@ -1139,6 +1139,7 @@ pub enum HitZone {
     Prev,
     PlayPause,
     Next,
+    Like,
     Vpn,
     Settings,
 }
@@ -1150,6 +1151,7 @@ pub struct LayoutZones {
     pub prev: D2D_RECT_F,
     pub play_pause: D2D_RECT_F,
     pub next: D2D_RECT_F,
+    pub like: D2D_RECT_F,
     pub vpn: D2D_RECT_F,
     pub settings: D2D_RECT_F,
 }
@@ -1167,6 +1169,8 @@ impl LayoutZones {
             HitZone::PlayPause
         } else if rect_contains(self.next, x, y) {
             HitZone::Next
+        } else if rect_contains(self.like, x, y) {
+            HitZone::Like
         } else if rect_contains(self.vpn, x, y) {
             HitZone::Vpn
         } else if rect_contains(self.settings, x, y) {
@@ -1179,6 +1183,14 @@ impl LayoutZones {
             HitZone::None
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HudKind {
+    Volume(f32),
+    Like(bool),
+    Shuffle(bool),
+    Repeat(u8),
 }
 
 pub struct IslandRenderer {
@@ -1203,7 +1215,15 @@ pub struct IslandRenderer {
     pub btn_prev_scale: Spring,
     pub btn_play_scale: Spring,
     pub btn_next_scale: Spring,
+    pub btn_like_scale: Spring,
     pub btn_gear_scale: Spring,
+    pub like_burst: f32,
+    pub last_liked: bool,
+    pub hud_kind: Option<HudKind>,
+    pub hud_timer: f32,
+    pub hud_t: Spring,
+    pub hud_vol_bar: Spring,
+    pub hud_burst: f32,
     pub marquee: MarqueeState,
     last_track_sig: String,
     vinyl_angle: f32,
@@ -1261,13 +1281,46 @@ impl IslandRenderer {
             btn_prev_scale: Spring::new(1.0),
             btn_play_scale: Spring::new(1.0),
             btn_next_scale: Spring::new(1.0),
+            btn_like_scale: Spring::new(1.0),
             btn_gear_scale: Spring::new(1.0),
+            like_burst: 0.0,
+            last_liked: false,
+            hud_kind: None,
+            hud_timer: 0.0,
+            hud_t: Spring::new(0.0),
+            hud_vol_bar: Spring::new(0.5),
+            hud_burst: 0.0,
             marquee: MarqueeState::default(),
             last_track_sig: String::new(),
             vinyl_angle: 0.0,
             play_morph: 0.0,
             zones: LayoutZones::default(),
         })
+    }
+
+    pub fn trigger_hud(&mut self, kind: HudKind) {
+        if let HudKind::Volume(v) = kind {
+            let vc = v.clamp(0.0, 1.0);
+            if self.hud_timer <= 0.01 {
+                self.hud_vol_bar.value = vc;
+            }
+            self.hud_vol_bar.target = vc;
+        } else if matches!(kind, HudKind::Like(true)) {
+            self.hud_burst = 1.0;
+        }
+        self.hud_kind = Some(kind);
+        self.hud_timer = 1.45;
+        self.hud_t.target = 1.0;
+        self.media_scale.impulse(1.5);
+    }
+
+    pub fn trigger_like_anim(&mut self, will_like: bool) {
+        if will_like {
+            self.btn_like_scale.impulse(5.8);
+            self.like_burst = 1.0;
+        } else {
+            self.btn_like_scale.impulse(-3.2);
+        }
     }
 
     pub fn trigger_press_bounce(&mut self, zone: HitZone) {
@@ -1281,6 +1334,7 @@ impl IslandRenderer {
                 self.vpn_busy_timer = 2.8;
             }
             HitZone::CoverArt | HitZone::OpenPlayer => self.media_scale.impulse(-1.8),
+            HitZone::Like => self.btn_like_scale.impulse(-4.2),
             HitZone::None => {}
         }
     }
@@ -1516,7 +1570,22 @@ impl IslandRenderer {
         self.btn_prev_scale.target = if hover == HitZone::Prev { 1.14 } else { 1.0 };
         self.btn_play_scale.target = if hover == HitZone::PlayPause { 1.15 } else { 1.0 };
         self.btn_next_scale.target = if hover == HitZone::Next { 1.14 } else { 1.0 };
+        self.btn_like_scale.target = if hover == HitZone::Like { 1.15 } else { 1.0 };
         self.btn_gear_scale.target = if hover == HitZone::Settings { 1.14 } else { 1.0 };
+
+        self.last_liked = media.liked;
+        if self.like_burst > 0.0 {
+            self.like_burst = (self.like_burst - dt * 2.4).max(0.0);
+        }
+        if self.hud_timer > 0.0 {
+            self.hud_timer = (self.hud_timer - dt).max(0.0);
+        }
+        self.hud_t.target = if self.hud_timer > 0.0 { 1.0 } else { 0.0 };
+        self.hud_t.step(dt, prof, spd * 1.15, bnc * 0.85);
+        self.hud_vol_bar.step(dt, prof, spd * 1.35, 0.75);
+        if self.hud_burst > 0.0 {
+            self.hud_burst = (self.hud_burst - dt * 2.2).max(0.0);
+        }
 
         self.media_scale.step(dt, prof, spd, bnc);
         self.vpn_scale.step(dt, prof, spd, bnc);
@@ -1536,6 +1605,7 @@ impl IslandRenderer {
         self.btn_prev_scale.step(dt, prof, spd * 1.2, bnc);
         self.btn_play_scale.step(dt, prof, spd * 1.2, bnc);
         self.btn_next_scale.step(dt, prof, spd * 1.2, bnc);
+        self.btn_like_scale.step(dt, prof, spd * 1.2, bnc);
         self.btn_gear_scale.step(dt, prof, spd * 1.2, bnc);
 
         let target_acc = if cfg.dynamic_cover_tint && media.has_session {
@@ -2188,38 +2258,93 @@ impl IslandRenderer {
                     );
                 }
 
-                // Vector Prev / Play-Pause / Next
+                // Vector Prev / Play-Pause / Next (+ optional Like)
                 let rev = self.controls_reveal.value.clamp(0.0, 1.15);
                 if rev > 0.04 {
                     let alpha_rev = rev.clamp(0.0, 1.0);
                     let slide = (1.0 - alpha_rev) * 16.0;
+                    let show_like = media.bridge_connected
+                        && cfg.mini_like_pos != crate::config::MiniLikePos::Off;
 
-                    let next_r = D2D_RECT_F {
-                        left: cursor_x - btn_sz + slide,
-                        top: btn_y,
-                        right: cursor_x + slide,
-                        bottom: btn_y + btn_sz,
-                    };
-                    let play_r = D2D_RECT_F {
-                        left: next_r.left - btn_sz - 2.0,
-                        top: btn_y,
-                        right: next_r.left - 2.0,
-                        bottom: btn_y + btn_sz,
-                    };
-                    let prev_r = D2D_RECT_F {
-                        left: play_r.left - btn_sz - 2.0,
-                        top: btn_y,
-                        right: play_r.left - 2.0,
-                        bottom: btn_y + btn_sz,
+                    let (prev_r, play_r, next_r, like_r_opt) = if show_like
+                        && cfg.mini_like_pos == crate::config::MiniLikePos::Right
+                    {
+                        let lr = D2D_RECT_F {
+                            left: cursor_x - btn_sz + slide,
+                            top: btn_y,
+                            right: cursor_x + slide,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let nr = D2D_RECT_F {
+                            left: lr.left - btn_sz - 2.0,
+                            top: btn_y,
+                            right: lr.left - 2.0,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let plr = D2D_RECT_F {
+                            left: nr.left - btn_sz - 2.0,
+                            top: btn_y,
+                            right: nr.left - 2.0,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let pr = D2D_RECT_F {
+                            left: plr.left - btn_sz - 2.0,
+                            top: btn_y,
+                            right: plr.left - 2.0,
+                            bottom: btn_y + btn_sz,
+                        };
+                        (pr, plr, nr, Some(lr))
+                    } else {
+                        let nr = D2D_RECT_F {
+                            left: cursor_x - btn_sz + slide,
+                            top: btn_y,
+                            right: cursor_x + slide,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let plr = D2D_RECT_F {
+                            left: nr.left - btn_sz - 2.0,
+                            top: btn_y,
+                            right: nr.left - 2.0,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let pr = D2D_RECT_F {
+                            left: plr.left - btn_sz - 2.0,
+                            top: btn_y,
+                            right: plr.left - 2.0,
+                            bottom: btn_y + btn_sz,
+                        };
+                        let lr_opt = if show_like {
+                            Some(D2D_RECT_F {
+                                left: pr.left - btn_sz - 2.0,
+                                top: btn_y,
+                                right: pr.left - 2.0,
+                                bottom: btn_y + btn_sz,
+                            })
+                        } else {
+                            None
+                        };
+                        (pr, plr, nr, lr_opt)
                     };
 
                     if alpha_rev > 0.5 {
                         zones.next = next_r;
                         zones.play_pause = play_r;
                         zones.prev = prev_r;
+                        if let Some(lr) = like_r_opt {
+                            zones.like = lr;
+                        }
                     }
-                    cursor_x -= (btn_sz * 3.0 + 8.0) * alpha_rev;
+                    if show_like {
+                        cursor_x -= (btn_sz * 4.0 + 10.0) * alpha_rev;
+                    } else {
+                        cursor_x -= (btn_sz * 3.0 + 8.0) * alpha_rev;
+                    }
 
+                    let hover_plate_col = if cfg.light_theme {
+                        color(0.0, 0.0, 0.0, 0.08 * alpha_rev)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.11 * alpha_rev)
+                    };
                     for (r, z, s_val) in [
                         (prev_r, HitZone::Prev, self.btn_prev_scale.value),
                         (play_r, HitZone::PlayPause, self.btn_play_scale.value),
@@ -2227,10 +2352,22 @@ impl IslandRenderer {
                     ] {
                         if hover == z {
                             let sr = scale_rect_about_center(r, s_val);
-                            if let Ok(hb) = rt.CreateSolidColorBrush(
-                                &color(1.0, 1.0, 1.0, 0.11 * alpha_rev),
-                                None,
-                            ) {
+                            if let Ok(hb) = rt.CreateSolidColorBrush(&hover_plate_col, None) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: sr,
+                                        radiusX: 8.0,
+                                        radiusY: 8.0,
+                                    },
+                                    &hb,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(lr) = like_r_opt {
+                        if hover == HitZone::Like {
+                            let sr = scale_rect_about_center(lr, self.btn_like_scale.value);
+                            if let Ok(hb) = rt.CreateSolidColorBrush(&hover_plate_col, None) {
                                 rt.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: sr,
@@ -2283,6 +2420,68 @@ impl IslandRenderer {
                             (if hover == HitZone::Next { 1.0 } else { 0.90 }) * alpha_rev,
                         ),
                     );
+                    if let Some(lr) = like_r_opt {
+                        let lcx = (lr.left + lr.right) * 0.5;
+                        let lcy = (lr.top + lr.bottom) * 0.5;
+                        if self.like_burst > 0.01 {
+                            let p = 1.0 - self.like_burst;
+                            let glow_r = 7.0 + p * 10.0;
+                            if let Ok(gb) = rt.CreateSolidColorBrush(
+                                &color(0.98, 0.28, 0.42, 0.34 * self.like_burst * alpha_rev),
+                                None,
+                            ) {
+                                rt.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: lcx, y: lcy },
+                                        radiusX: glow_r,
+                                        radiusY: glow_r,
+                                    },
+                                    &gb,
+                                );
+                            }
+                            if let Ok(sb) = rt.CreateSolidColorBrush(
+                                &color(1.0, 0.44, 0.56, 0.92 * self.like_burst * alpha_rev),
+                                None,
+                            ) {
+                                let dist = 6.0 + p * 10.5;
+                                let dot_r = 1.8 * self.like_burst;
+                                for i in 0..6 {
+                                    let ang =
+                                        (i as f32) * (std::f32::consts::TAU / 6.0) + 0.3;
+                                    rt.FillEllipse(
+                                        &D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F {
+                                                x: lcx + ang.cos() * dist,
+                                                y: lcy + ang.sin() * dist,
+                                            },
+                                            radiusX: dot_r,
+                                            radiusY: dot_r,
+                                        },
+                                        &sb,
+                                    );
+                                }
+                            }
+                        }
+                        let like_s = scale_rect_about_center(lr, self.btn_like_scale.value);
+                        let lc = if media.liked {
+                            color(0.98, 0.28, 0.40, 0.98 * alpha_rev)
+                        } else {
+                            color(
+                                fg_i,
+                                fg_i,
+                                fg_i,
+                                (if hover == HitZone::Like { 1.0 } else { 0.88 }) * alpha_rev,
+                            )
+                        };
+                        icons.draw_heart(
+                            factory,
+                            rt,
+                            like_s,
+                            15.0 * self.btn_like_scale.value,
+                            media.liked,
+                            lc,
+                        );
+                    }
                 }
 
                 // 3. Inline / Behind-Text Live Visualizer
@@ -2367,7 +2566,9 @@ impl IslandRenderer {
                 self.marquee.step(dt, overflow, cfg.marquee_titles);
 
                 let slide_y = self.track_slide.value;
-                let text_alpha = (1.0 - (slide_y.abs() / 10.0)).clamp(0.25, 1.0);
+                let hud_alpha = self.hud_t.value.clamp(0.0, 1.0);
+                let text_alpha =
+                    (1.0 - (slide_y.abs() / 10.0)).clamp(0.25, 1.0) * (1.0 - hud_alpha);
 
                 let title_clip = D2D_RECT_F {
                     left: text_left,
@@ -2423,6 +2624,237 @@ impl IslandRenderer {
                         Default::default(),
                         Default::default(),
                     );
+                }
+
+                // 5. macOS Dynamic Island Live HUD Overlay (Hotkey / Volume / Like / Shuffle / Repeat)
+                if hud_alpha > 0.02 {
+                    if let Some(ref hk) = self.hud_kind {
+                        let hud_slide = (1.0 - hud_alpha) * 7.0;
+                        let hud_cy = mr.top + mh * 0.5 + hud_slide;
+                        let hud_l = text_left;
+                        let hud_r = (text_right + 4.0).min(mr.right - 10.0);
+                        let fg_h = if cfg.light_theme { 0.10 } else { 1.0 };
+                        let icon_r = D2D_RECT_F {
+                            left: hud_l,
+                            top: hud_cy - 10.0,
+                            right: hud_l + 20.0,
+                            bottom: hud_cy + 10.0,
+                        };
+                        match *hk {
+                            HudKind::Volume(v) => {
+                                let muted = v <= 0.005;
+                                let ic = if muted {
+                                    color(0.96, 0.34, 0.40, hud_alpha)
+                                } else {
+                                    color(fg_h, fg_h, fg_h, 0.96 * hud_alpha)
+                                };
+                                icons.draw_speaker(factory, rt, icon_r, 15.0, ic);
+
+                                let pct_w = 34.0f32;
+                                let bar_l = icon_r.right + 6.0;
+                                let bar_r = (hud_r - pct_w - 6.0).max(bar_l + 24.0);
+                                let bar_h = 5.0f32;
+                                let track_c = if cfg.light_theme {
+                                    color(0.0, 0.0, 0.0, 0.14 * hud_alpha)
+                                } else {
+                                    color(1.0, 1.0, 1.0, 0.16 * hud_alpha)
+                                };
+                                if let Ok(tr_b) = rt.CreateSolidColorBrush(&track_c, None) {
+                                    rt.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: bar_l,
+                                                top: hud_cy - bar_h * 0.5,
+                                                right: bar_r,
+                                                bottom: hud_cy + bar_h * 0.5,
+                                            },
+                                            radiusX: bar_h * 0.5,
+                                            radiusY: bar_h * 0.5,
+                                        },
+                                        &tr_b,
+                                    );
+                                }
+                                let fill_v = self.hud_vol_bar.value.clamp(0.0, 1.0);
+                                let fw = (bar_r - bar_l) * fill_v;
+                                if fw > 1.0 {
+                                    if let Ok(fl_b) = rt.CreateSolidColorBrush(
+                                        &color(acc[0], acc[1], acc[2], 0.96 * hud_alpha),
+                                        None,
+                                    ) {
+                                        rt.FillRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: bar_l,
+                                                    top: hud_cy - bar_h * 0.5,
+                                                    right: bar_l + fw,
+                                                    bottom: hud_cy + bar_h * 0.5,
+                                                },
+                                                radiusX: bar_h * 0.5,
+                                                radiusY: bar_h * 0.5,
+                                            },
+                                            &fl_b,
+                                        );
+                                    }
+                                }
+                                let pct_txt = if muted {
+                                    "Выкл".to_string()
+                                } else {
+                                    format!("{}%", (v * 100.0).round() as i32)
+                                };
+                                let pw: Vec<u16> = pct_txt.encode_utf16().collect();
+                                if let Ok(pb) = rt.CreateSolidColorBrush(
+                                    &color(fg_h, fg_h, fg_h, 0.94 * hud_alpha),
+                                    None,
+                                ) {
+                                    rt.DrawText(
+                                        &pw,
+                                        &self.title_fmt,
+                                        &D2D_RECT_F {
+                                            left: bar_r + 6.0,
+                                            top: hud_cy - 8.5,
+                                            right: hud_r + 4.0,
+                                            bottom: hud_cy + 9.5,
+                                        },
+                                        &pb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                            }
+                            HudKind::Like(liked) => {
+                                let lcx = (icon_r.left + icon_r.right) * 0.5;
+                                if liked && self.hud_burst > 0.01 {
+                                    let p = 1.0 - self.hud_burst;
+                                    if let Ok(gb) = rt.CreateSolidColorBrush(
+                                        &color(0.98, 0.28, 0.42, 0.32 * self.hud_burst * hud_alpha),
+                                        None,
+                                    ) {
+                                        rt.FillEllipse(
+                                            &D2D1_ELLIPSE {
+                                                point: D2D_POINT_2F { x: lcx, y: hud_cy },
+                                                radiusX: 7.0 + p * 9.0,
+                                                radiusY: 7.0 + p * 9.0,
+                                            },
+                                            &gb,
+                                        );
+                                    }
+                                    if let Ok(sb) = rt.CreateSolidColorBrush(
+                                        &color(1.0, 0.44, 0.56, 0.92 * self.hud_burst * hud_alpha),
+                                        None,
+                                    ) {
+                                        let dist = 6.0 + p * 9.5;
+                                        let dr = 1.7 * self.hud_burst;
+                                        for i in 0..6 {
+                                            let ang =
+                                                (i as f32) * (std::f32::consts::TAU / 6.0) + 0.25;
+                                            rt.FillEllipse(
+                                                &D2D1_ELLIPSE {
+                                                    point: D2D_POINT_2F {
+                                                        x: lcx + ang.cos() * dist,
+                                                        y: hud_cy + ang.sin() * dist,
+                                                    },
+                                                    radiusX: dr,
+                                                    radiusY: dr,
+                                                },
+                                                &sb,
+                                            );
+                                        }
+                                    }
+                                }
+                                let hc = if liked {
+                                    color(0.98, 0.28, 0.40, hud_alpha)
+                                } else {
+                                    color(fg_h, fg_h, fg_h, 0.85 * hud_alpha)
+                                };
+                                let hsz = 15.0 + if liked { self.hud_burst * 3.0 } else { 0.0 };
+                                icons.draw_heart(factory, rt, icon_r, hsz, liked, hc);
+                                let lbl = if liked { "В избранном" } else { "Убрано" };
+                                let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                if let Ok(tb) = rt.CreateSolidColorBrush(
+                                    &color(fg_h, fg_h, fg_h, 0.96 * hud_alpha),
+                                    None,
+                                ) {
+                                    rt.DrawText(
+                                        &lw,
+                                        &self.title_fmt,
+                                        &D2D_RECT_F {
+                                            left: icon_r.right + 6.0,
+                                            top: hud_cy - 8.5,
+                                            right: hud_r,
+                                            bottom: hud_cy + 9.5,
+                                        },
+                                        &tb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                            }
+                            HudKind::Shuffle(on) => {
+                                let sc = if on {
+                                    color(acc[0], acc[1], acc[2], hud_alpha)
+                                } else {
+                                    color(fg_h, fg_h, fg_h, 0.78 * hud_alpha)
+                                };
+                                icons.draw_shuffle(factory, rt, icon_r, 15.0, sc);
+                                let lbl = if on {
+                                    "Перемешивание: Вкл"
+                                } else {
+                                    "Перемешивание: Выкл"
+                                };
+                                let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                if let Ok(tb) = rt.CreateSolidColorBrush(
+                                    &color(fg_h, fg_h, fg_h, 0.96 * hud_alpha),
+                                    None,
+                                ) {
+                                    rt.DrawText(
+                                        &lw,
+                                        &self.title_fmt,
+                                        &D2D_RECT_F {
+                                            left: icon_r.right + 6.0,
+                                            top: hud_cy - 8.5,
+                                            right: hud_r,
+                                            bottom: hud_cy + 9.5,
+                                        },
+                                        &tb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                            }
+                            HudKind::Repeat(mode) => {
+                                let rc = if mode > 0 {
+                                    color(acc[0], acc[1], acc[2], hud_alpha)
+                                } else {
+                                    color(fg_h, fg_h, fg_h, 0.78 * hud_alpha)
+                                };
+                                icons.draw_repeat(factory, rt, icon_r, 15.0, rc);
+                                let lbl = match mode {
+                                    1 => "Повтор: Плейлист",
+                                    2 => "Повтор: Трек",
+                                    _ => "Повтор: Выкл",
+                                };
+                                let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                if let Ok(tb) = rt.CreateSolidColorBrush(
+                                    &color(fg_h, fg_h, fg_h, 0.96 * hud_alpha),
+                                    None,
+                                ) {
+                                    rt.DrawText(
+                                        &lw,
+                                        &self.title_fmt,
+                                        &D2D_RECT_F {
+                                            left: icon_r.right + 6.0,
+                                            top: hud_cy - 8.5,
+                                            right: hud_r,
+                                            bottom: hud_cy + 9.5,
+                                        },
+                                        &tb,
+                                        Default::default(),
+                                        Default::default(),
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 5. Optional Sleek Progress Bar (BottomLine, TopLine, BackgroundFill, Off)

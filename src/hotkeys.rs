@@ -13,6 +13,9 @@ pub const HK_ID_FULLSCREEN: i32 = 4;
 pub const HK_ID_VOL_UP: i32 = 5;
 pub const HK_ID_VOL_DOWN: i32 = 6;
 pub const HK_ID_VOL_MUTE: i32 = 7;
+pub const HK_ID_LIKE: i32 = 8;
+pub const HK_ID_SHUFFLE: i32 = 9;
+pub const HK_ID_REPEAT: i32 = 10;
 
 pub fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let trimmed = spec.trim();
@@ -139,6 +142,9 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             HK_ID_VOL_UP,
             HK_ID_VOL_DOWN,
             HK_ID_VOL_MUTE,
+            HK_ID_LIKE,
+            HK_ID_SHUFFLE,
+            HK_ID_REPEAT,
         ] {
             let _ = UnregisterHotKey(hwnd, id);
         }
@@ -153,6 +159,9 @@ pub fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
             (HK_ID_VOL_UP, &cfg.hk_vol_up),
             (HK_ID_VOL_DOWN, &cfg.hk_vol_down),
             (HK_ID_VOL_MUTE, &cfg.hk_vol_mute),
+            (HK_ID_LIKE, &cfg.hk_like),
+            (HK_ID_SHUFFLE, &cfg.hk_shuffle),
+            (HK_ID_REPEAT, &cfg.hk_repeat),
         ];
         for (id, spec) in bindings {
             if let Some((mods, vk)) = parse_hotkey(spec) {
@@ -172,6 +181,9 @@ pub fn unregister_all(hwnd: HWND) {
             HK_ID_VOL_UP,
             HK_ID_VOL_DOWN,
             HK_ID_VOL_MUTE,
+            HK_ID_LIKE,
+            HK_ID_SHUFFLE,
+            HK_ID_REPEAT,
         ] {
             let _ = UnregisterHotKey(hwnd, id);
         }

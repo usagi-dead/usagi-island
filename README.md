@@ -1,89 +1,73 @@
-<div align="center">
-
-<img src="logo.ico" width="72" height="72" alt="Usagi Island Logo" />
-
 # Usagi Island
 
-**Native Rust Media & VPN Island Overlay for Windows 11 & RustyFiles**
+> **Language:** English | [Русский](README.ru.md)
 
-[![Latest Release](https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=f25c54&label=Release)](https://github.com/usagi-dead/usagi-island/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2011-1c1c1e?style=flat-square)](https://github.com/usagi-dead/usagi-island/releases/latest)
-[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Direct2D-1c1c1e?style=flat-square)](#)
+**Usagi Island** is a lightweight, GPU-accelerated **Dynamic Island** media controller, live audio visualizer, and WireGuard / WireSock VPN widget for **Windows 11**, written in native **Rust** with **Direct3D 11 + Direct2D + DirectComposition**.
 
-[English](README.md) · **[Русский](README.ru.md)**
-
-</div>
+No Electron, no WebView, no heavy background runtimes — just a single ~1.7 MB native `.exe` that runs at ~0.1% CPU and 120 FPS spring physics.
 
 ---
 
-## Preview
+## Highlights
 
-<div align="center">
+### 🎵 Three Synchronized Player Modes
+- **Mini-Player (Taskbar Island):** Compact floating capsule with spinning vinyl cover art, marquee titles, background progress fill, optional Like (`❤️`) button, and hover-reveal transport controls.
+- **Popup Player:** Frosted-glass acrylic card with Fluent Design layout, symmetric 7-icon transport bar (`Like`, `Shuffle`, `Prev`, `Play/Pause`, `Next`, `Repeat`, `Volume`), vertical hover volume capsule, and smooth source switcher (`‹ Source • 1/2 ›`).
+- **Fullscreen Stage:** Immersive album showcase with rotating vinyl sleeve + fixed directional studio lighting, `SilkWaves` / `Wave` / `Bars` audio visualizers, auto-hiding top-right controls, and seamless Play/Pause geometric morph.
 
-<img src="screenshots/6.png" alt="Fullscreen Player" width="100%" />
+### 🔗 MediaBridge — Like, Shuffle & Repeat (v1.4.0)
+- **Desktop Players (CDP):** 1-click shortcut patcher in Settings for **Yandex Music** and **Spotify** — works even when the player window is minimized, and automatically disables Shuffle/Repeat on Yandex Music's *My Wave*.
+- **Browser & PWA Players (WebSocket Extension):** Built-in browser extension (auto-extracted with 1 click from Settings → System & Display) for **SoundCloud** (tabs & Chrome PWA), **Yandex Music Web**, and **Spotify Web**.
+- **Isolated Channels:** Browser WebSocket and Desktop CDP run in completely isolated slots with smart auto-follow when a new source starts playing.
 
-<br /><br />
+### ✨ macOS Dynamic Island Live HUD
+- Global hotkeys (**Volume +/-**, **Mute**, **Like**, **Shuffle**, **Repeat**) trigger a smooth spring-animated HUD right inside the mini-player capsule — zero extra windows and zero layout shifts.
+- Immersive Like animations with elastic spring pop, crimson glow, and 6-spark radial burst across Mini, Popup, and Fullscreen players.
 
-<table>
-  <tr>
-    <td align="center" valign="middle" width="46%">
-      <img src="screenshots/1.png" alt="Expanded Popup Player" width="320" />
-    </td>
-    <td align="center" valign="middle" width="54%">
-      <p><b>Mini-Bar (Idle & Hover Controls)</b></p>
-      <p><img src="screenshots/4.png" alt="Mini-Bar Idle" width="320" /></p>
-      <p><img src="screenshots/5.png" alt="Mini-Bar Hover Controls" width="320" /></p>
-      <br />
-      <p><b>WireGuard / AmneziaWG VPN Capsule</b></p>
-      <p>
-        <img src="screenshots/2.png" alt="VPN Off" height="44" />
-        &nbsp;&nbsp;
-        <img src="screenshots/3.png" alt="VPN On" height="44" />
-      </p>
-    </td>
-  </tr>
-</table>
+### 🌊 Real-Time Audio Visualizer
+- **WASAPI Process Loopback:** Captures audio strictly from the active media player (ignores Discord voices, games, and system notifications).
+- **Styles:** `SilkWaves`, `Wave`, `Bars`, `Mirrored`, `Around Cover`, and `Inside Fluent Card` with frequency presets (`Beat Punch`, `Sub Bass`, `Vocal`, `Full Spectrum`) and per-player gain controls.
 
-</div>
+### ⚡ Hardware GPU Acceleration & Studio Settings
+- **Direct3D 11 + DirectComposition** rendering with live GPU Gaussian blur (`CLSID_D2D1GaussianBlur`) and adaptive FPS throttling.
+- **Settings Studio:** WinUI 3 / RustyFiles-inspired settings window with 120 Hz inertial smooth scrolling, full Dark & Light theme support, multi-monitor targeting (`Monitor 1/2/...`), pixel-exact positioning (`±1 px`), and 1-click GitHub auto-updater.
+- **WireGuard / WireSock VPN Pill:** One-click VPN toggle badge with split-tunneling support right next to the media capsule.
 
 ---
 
-## Features
+## Installation
 
-- **Pure Native Direct2D / DirectWrite Engine** — 60+ FPS macOS spring physics, frosted-glass backdrop blur, zero Electron or WebView overhead.
-- **RustyFiles & Windows 11 Aesthetic** — exact `#1C1C1E` (dark) and `#F5F5F7` (light) surfaces, concentric rounded corners, and `Force Topmost` support above custom docks.
-- **Expanded Popup & Fullscreen Player**:
-  - Exact 1:1 cover art with automatic background **HD cover fetching** (`500×500` / `600×600` via iTunes & Deezer APIs).
-  - Real-time **Audio Visualizer** (Bars, Mirrored, Cubic Bezier Wave, and 8-lobe FFT Beat Aura).
-  - Native **Per-App WASAPI Volume Slider** (controls SoundCloud, Yandex Music, Firefox, Chrome, Spotify independently).
-  - Multi-session **Source Switcher** (`‹ SoundCloud • 1/2 ›`).
-- **SoundCloud Desktop & Yandex Music Sync** — native UIAutomation bridge for Shuffle, Repeat (`Off` / `Playlist` / `One Track`), and live timeline progress.
-- **WireGuard / AmneziaWG VPN Capsule** — one-click tunnel toggle with animated connecting/connected states, 4 badge styles, and optional emerald tint.
-- **Usagi Studio** — built-in settings window (right-click the island → *Настройки*) with presets, global hotkeys, per-monitor targeting, and Windows autostart toggle.
-- **Built-in Auto-Updater** — automatically checks GitHub Releases and updates `usagi-island.exe` in place with one click.
+1. Download the latest **`usagi-island.exe`** from [GitHub Releases](https://github.com/usagi-dead/usagi-island/releases/latest).
+2. Run `usagi-island.exe` — no installer required.
+3. Right-click the island (or click the gear icon in the Popup/Fullscreen player) to open **Settings Studio**.
+4. *(Optional)* To enable **Like, Shuffle & Repeat**:
+   - **Desktop Yandex Music / Spotify:** Open **Settings → System & Display → Integration** and click **Shortcuts**, then restart your music app.
+   - **SoundCloud / Web / Chrome PWA:** Click **Extension** in the same card — Usagi Island automatically extracts the extension + setup guide and copies the folder path to your clipboard. Load it in `chrome://extensions` with *Developer mode* enabled.
 
 ---
 
-## Quick Start
+## Default Global Hotkeys
 
-1. Download **`usagi-island.exe`** from the [**Latest Release**](https://github.com/usagi-dead/usagi-island/releases/latest).
-2. Run `usagi-island.exe` (no installation required).
-3. Right-click the island or tray icon to open **Usagi Studio** and customize position, monitor, visuals, hotkeys, and Windows autostart.
+| Action | Default Shortcut |
+| :--- | :--- |
+| Play / Pause | `Ctrl + Alt + Space` |
+| Next / Previous Track | `Ctrl + Alt + Right` / `Left` |
+| Fullscreen Player | `Ctrl + Alt + F` |
+| Volume Up / Down / Mute | `Ctrl + Alt + Up` / `Down` / `M` |
+| Like / Shuffle / Repeat | `Ctrl + Alt + L` / `S` / `R` |
 
-### Interactions
-- **Left-click cover art** — Play / Pause (configurable).
-- **Mouse wheel over mini-bar** — Next / Previous track.
-- **Left-click mini-bar** — Open / close the Expanded Player.
-- **Right-click** — Fluent context menu.
+All hotkeys can be customized or disabled in **Settings → Hotkeys**.
 
 ---
 
 ## Building from Source
 
-Requires Rust (`stable-x86_64-pc-windows-gnu` or `msvc`):
+Requires **Windows 11** and the **Rust** toolchain (`cargo`):
 
 ```powershell
+git clone https://github.com/usagi-dead/usagi-island.git
+cd usagi-island
 .\release.ps1
 ```
 
-The compiled executable with embedded `logo.ico` will be placed in `dist\usagi-island.exe`.
+The compiled standalone binary will be placed in `dist/usagi-island.exe`.

@@ -67,6 +67,10 @@ pub struct MediaState {
     pub shuffle_active: bool,
     /// 0 = None, 1 = List, 2 = Track
     pub repeat_mode: u8,
+    pub liked: bool,
+    pub can_shuffle: bool,
+    pub can_repeat: bool,
+    pub bridge_connected: bool,
     pub sample_instant: Option<Instant>,
     pub cover_bytes: Option<Arc<Vec<u8>>>,
     pub hd_cover_key: String,
@@ -92,6 +96,10 @@ impl Default for MediaState {
             duration_secs: 0.0,
             shuffle_active: false,
             repeat_mode: 0,
+            liked: false,
+            can_shuffle: true,
+            can_repeat: true,
+            bridge_connected: false,
             sample_instant: None,
             cover_bytes: None,
             hd_cover_key: String::new(),
@@ -192,24 +200,70 @@ fn current_utc_filetime_100ns() -> i64 {
 
 fn pick_session_with_override(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
-    preferred_app: Option<&str>,
+    preferred: Option<&(String, usize)>,
 ) -> Option<(GlobalSystemMediaTransportControlsSession, usize, usize)> {
     if let Ok(sessions) = mgr.GetSessions() {
         let count = sessions.Size().unwrap_or(0) as usize;
         if count == 0 {
             return None;
         }
-        if let Some(pref) = preferred_app {
-            for i in 0..count {
-                if let Ok(s) = sessions.GetAt(i as u32) {
+        if let Some((pref_app, pref_idx)) = preferred {
+            // Find the preferred session first
+            let mut pref_match: Option<(GlobalSystemMediaTransportControlsSession, usize)> = None;
+            if *pref_idx < count {
+                if let Ok(s) = sessions.GetAt(*pref_idx as u32) {
                     let app = s
                         .SourceAppUserModelId()
                         .map(|h| h.to_string())
                         .unwrap_or_default();
-                    if app == pref {
-                        return Some((s, i, count));
+                    if &app == pref_app {
+                        pref_match = Some((s, *pref_idx));
                     }
                 }
+            }
+            if pref_match.is_none() {
+                for i in 0..count {
+                    if let Ok(s) = sessions.GetAt(i as u32) {
+                        let app = s
+                            .SourceAppUserModelId()
+                            .map(|h| h.to_string())
+                            .unwrap_or_default();
+                        if &app == pref_app {
+                            pref_match = Some((s, i));
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((ps, pidx)) = pref_match {
+                let pref_playing = ps
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackStatus())
+                    .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                    .unwrap_or(false);
+                if pref_playing {
+                    return Some((ps, pidx, count));
+                }
+                // Preferred is paused: if ANOTHER session is actively Playing, auto-follow it!
+                // If all other sessions are also paused, stay pinned on preferred!
+                for i in 0..count {
+                    if i == pidx {
+                        continue;
+                    }
+                    if let Ok(s) = sessions.GetAt(i as u32) {
+                        let playing = s
+                            .GetPlaybackInfo()
+                            .and_then(|info| info.PlaybackStatus())
+                            .map(|st| {
+                                st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                            })
+                            .unwrap_or(false);
+                        if playing {
+                            return Some((s, i, count));
+                        }
+                    }
+                }
+                return Some((ps, pidx, count));
             }
         }
         let mut best: Option<(i32, usize, GlobalSystemMediaTransportControlsSession)> = None;
@@ -350,7 +404,7 @@ static LAST_VOL_SET: Mutex<Option<Instant>> = Mutex::new(None);
 fn dispatch_cmd(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
     state: &Arc<Mutex<MediaState>>,
-    preferred_app: &mut Option<String>,
+    preferred: &mut Option<(String, usize)>,
     cmd: MediaCommand,
 ) {
     if matches!(cmd, MediaCommand::PrevSession | MediaCommand::NextSession) {
@@ -365,8 +419,9 @@ fn dispatch_cmd(
                 };
                 if let Ok(s) = sessions.GetAt(next_idx as u32) {
                     if let Ok(app) = s.SourceAppUserModelId() {
-                        *preferred_app = Some(app.to_string());
+                        *preferred = Some((app.to_string(), next_idx));
                         if let Ok(mut g) = state.lock() {
+                            g.session_index = next_idx;
                             g.shuffle_active = false;
                             g.repeat_mode = 0;
                         }
@@ -377,7 +432,7 @@ fn dispatch_cmd(
         return;
     }
 
-    let Some((session, _, _)) = pick_session_with_override(mgr, preferred_app.as_deref()) else {
+    let Some((session, sess_idx, _)) = pick_session_with_override(mgr, preferred.as_ref()) else {
         return;
     };
     let app_id = session
@@ -399,6 +454,8 @@ fn dispatch_cmd(
         }
         MediaCommand::PrevSession | MediaCommand::NextSession => {}
         MediaCommand::TogglePlayPause => {
+            // Keep focus on this session when pausing so clicking Play again resumes it instead of jumping to another paused app!
+            *preferred = Some((app_id.clone(), sess_idx));
             let _ = session.TryTogglePlayPauseAsync().and_then(|op| op.get());
         }
         MediaCommand::Next => {
@@ -496,7 +553,7 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
     let mut last_modes_poll = Instant::now() - Duration::from_secs(5);
     let mut last_vol_poll = Instant::now() - Duration::from_secs(5);
     let mut last_vol_app = String::new();
-    let mut preferred_app: Option<String> = None;
+    let mut preferred_app: Option<(String, usize)> = None;
     let mut last_playing_music: Option<(String, Instant)> = None;
     let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
 
@@ -515,11 +572,14 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
         let mgr = cached_mgr.as_ref().unwrap();
 
         while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, MediaCommand::PrevSession | MediaCommand::NextSession) {
+                last_playing_music = None;
+            }
             dispatch_cmd(mgr, &state, &mut preferred_app, cmd);
         }
 
         if let Some((session, sess_idx, sess_cnt)) =
-            pick_session_with_override(mgr, preferred_app.as_deref())
+            pick_session_with_override(mgr, preferred_app.as_ref())
         {
             let app_id = session
                 .SourceAppUserModelId()
@@ -570,12 +630,19 @@ fn media_loop(state: Arc<Mutex<MediaState>>, cmd_rx: mpsc::Receiver<MediaCommand
             // drops its SMTC session for 300-900ms during a track switch!
             let is_dedicated_music = kind != DesktopPlayerKind::Other
                 || app_id.to_lowercase().contains("spotify");
+            let user_chose_this = preferred_app
+                .as_ref()
+                .map(|(a, _)| a == &app_id)
+                .unwrap_or(false);
             if is_playing && is_dedicated_music {
                 last_playing_music = Some((app_id.clone(), Instant::now()));
-            } else if !is_playing {
+            } else if !is_playing && !user_chose_this {
                 if let Some((ref prev_app, prev_t)) = last_playing_music {
                     if prev_app != &app_id && prev_t.elapsed() < Duration::from_millis(2000) {
                         if let Ok(cmd) = cmd_rx.recv_timeout(Duration::from_millis(220)) {
+                            if matches!(cmd, MediaCommand::PrevSession | MediaCommand::NextSession) {
+                                last_playing_music = None;
+                            }
                             dispatch_cmd(mgr, &state, &mut preferred_app, cmd);
                         }
                         continue;

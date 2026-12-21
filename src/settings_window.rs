@@ -31,6 +31,9 @@ pub enum HotkeySlot {
     VolUp,
     VolDown,
     VolMute,
+    Like,
+    Shuffle,
+    Repeat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +108,9 @@ pub enum StudioControl {
     TogglePopupBorder,
     ToggleAutostart,
     ToggleGpuAcceleration,
+    PatchDesktopShortcuts,
+    OpenExtensionFolder,
+    SetMiniLikePos(crate::config::MiniLikePos),
     TogglePopupVolume,
     SetPopupVolumeStyle(PopupVolumeStyle),
     SetPopupPlacement(PopupPlacement),
@@ -159,6 +165,8 @@ pub struct SettingsStudioRenderer {
     pub controls: Vec<(D2D_RECT_F, StudioControl)>,
     pub search_query: String,
     pub search_focused: bool,
+    pub bridge_patch_label: Option<String>,
+    pub bridge_ext_label: Option<String>,
     pub toggle_anims: std::collections::HashMap<String, f32>,
     pub dropdown_anim: f32,
     pub last_open_select: Option<usize>,
@@ -264,6 +272,8 @@ impl SettingsStudioRenderer {
             controls: Vec::new(),
             search_query: String::new(),
             search_focused: false,
+            bridge_patch_label: None,
+            bridge_ext_label: None,
             toggle_anims: std::collections::HashMap::new(),
             dropdown_anim: 0.0,
             last_open_select: None,
@@ -1574,6 +1584,24 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleMiniVinyl,
                         &mut self.controls,
                     );
+                    draw_select_card(
+                        &mut y,
+                        34,
+                        "Кнопка «Лайк» в мини-плеере",
+                        "Отображает сердечко в мини-плеере при подключённой интеграции (слева или справа)",
+                        cfg.mini_like_pos.label(),
+                        crate::config::MiniLikePos::ALL
+                            .iter()
+                            .map(|&p| {
+                                (
+                                    p.label(),
+                                    cfg.mini_like_pos == p,
+                                    StudioControl::SetMiniLikePos(p),
+                                )
+                            })
+                            .collect(),
+                        &mut self.controls,
+                    );
                     if cfg.progress_bar_style != ProgressBarStyle::Off {
                         draw_toggle_card(
                             &mut y,
@@ -2621,6 +2649,9 @@ impl SettingsStudioRenderer {
                         ("Громкость плеера +", &cfg.hk_vol_up, HotkeySlot::VolUp),
                         ("Громкость плеера −", &cfg.hk_vol_down, HotkeySlot::VolDown),
                         ("Выкл / Вкл звук (Mute)", &cfg.hk_vol_mute, HotkeySlot::VolMute),
+                        ("Добавить в избранное (Лайк)", &cfg.hk_like, HotkeySlot::Like),
+                        ("Перемешивание (Shuffle)", &cfg.hk_shuffle, HotkeySlot::Shuffle),
+                        ("Повтор (Repeat)", &cfg.hk_repeat, HotkeySlot::Repeat),
                     ];
                     let hk_desc = "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).";
                     let hk_desc_h = measure_desc_h(hk_desc, (pw - 32.0).max(120.0));
@@ -3025,6 +3056,103 @@ impl SettingsStudioRenderer {
                         StudioControl::ToggleGpuAcceleration,
                         &mut self.controls,
                     );
+                    {
+                        let desc_txt = "Десктоп (Яндекс/Spotify): нажмите «Ярлыки» и перезапустите плеер. Браузер/PWA (SoundCloud): нажмите «Расширение» и загрузите папку в браузер.";
+                        let text_w = (pw - 16.0 - 14.0 - 224.0 - 12.0).max(80.0);
+                        let desc_h = measure_desc_h(desc_txt, text_w);
+                        let ch = (33.0 + desc_h + 13.0).max(66.0);
+                        let cr = D2D_RECT_F {
+                            left: px,
+                            top: y,
+                            right: px + pw,
+                            bottom: y + ch,
+                        };
+                        let c_rr = D2D1_ROUNDED_RECT {
+                            rect: cr,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        };
+                        if let Some(ref cb) = card_bg_b {
+                            rt.FillRoundedRectangle(&c_rr, cb);
+                        }
+                        if let Some(ref cbr) = card_br_b {
+                            rt.DrawRoundedRectangle(&c_rr, cbr, 1.0, None);
+                        }
+                        let btn_cy = cr.top + ch * 0.5;
+                        let btn_w = 168.0f32;
+                        let btn_h = 28.0f32;
+                        let btn_gap = 6.0f32;
+                        let btn_rc = D2D_RECT_F {
+                            left: cr.right - 14.0 - btn_w,
+                            top: btn_cy - btn_h - btn_gap * 0.5,
+                            right: cr.right - 14.0,
+                            bottom: btn_cy - btn_gap * 0.5,
+                        };
+                        let ext_rc = D2D_RECT_F {
+                            left: cr.right - 14.0 - btn_w,
+                            top: btn_cy + btn_gap * 0.5,
+                            right: cr.right - 14.0,
+                            bottom: btn_cy + btn_gap * 0.5 + btn_h,
+                        };
+                        for (rc, lbl, ctrl) in [
+                            (
+                                btn_rc,
+                                self.bridge_patch_label.as_deref().unwrap_or("Ярлыки"),
+                                StudioControl::PatchDesktopShortcuts,
+                            ),
+                            (
+                                ext_rc,
+                                self.bridge_ext_label.as_deref().unwrap_or("Расширение"),
+                                StudioControl::OpenExtensionFolder,
+                            ),
+                        ] {
+                            let bhov = is_hov(rc);
+                            let bcol = if bhov {
+                                color(acc[0], acc[1], acc[2], 0.30)
+                            } else {
+                                color(0.2275, 0.2275, 0.2275, 1.0)
+                            };
+                            let b_rr = D2D1_ROUNDED_RECT {
+                                rect: rc,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            };
+                            if let Ok(bb) = rt.CreateSolidColorBrush(&bcol, None) {
+                                rt.FillRoundedRectangle(&b_rr, &bb);
+                            }
+                            if let Ok(bbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None) {
+                                rt.DrawRoundedRectangle(&b_rr, &bbr, 1.0, None);
+                            }
+                            let bw: Vec<u16> = lbl.encode_utf16().collect();
+                            if let Some(ref tb) = title_b {
+                                rt.DrawText(&bw, &self.chip_fmt, &rc, tb, Default::default(), Default::default());
+                            }
+                            self.controls.push((rc, ctrl));
+                        }
+                        let t_w: Vec<u16> = "Интеграция (Лайк, Shuffle, Repeat)".encode_utf16().collect();
+                        let d_w: Vec<u16> = desc_txt.encode_utf16().collect();
+                        if let Some(ref tb) = title_b {
+                            rt.DrawText(
+                                &t_w,
+                                &self.lbl_fmt,
+                                &D2D_RECT_F { left: cr.left + 16.0, top: cr.top + 11.0, right: btn_rc.left - 12.0, bottom: cr.top + 31.0 },
+                                tb,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        if let Some(ref db) = desc_b {
+                            rt.DrawText(
+                                &d_w,
+                                &self.desc_fmt,
+                                &D2D_RECT_F { left: cr.left + 16.0, top: cr.top + 33.0, right: btn_rc.left - 12.0, bottom: cr.bottom - 10.0 },
+                                db,
+                                Default::default(),
+                                Default::default(),
+                            );
+                        }
+                        y += ch + 8.0;
+                    }
                 }
             }
             }
