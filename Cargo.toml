@@ -1,6 +1,6 @@
 [package]
 name = "usagi-island"
-version = "1.4.3"
+version = "1.4.4"
 edition = "2021"
 description = "Standalone Immersive Media & VPN Island for Windows 11 / RustyFiles"
 authors = ["usagi"]

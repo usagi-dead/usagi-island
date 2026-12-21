@@ -208,6 +208,30 @@ fn post_open_menu(hwnd_island: HWND) {
     }
 }
 
+fn current_volume_for(app: &AppState, raw_source: &str, wasapi_vol: Option<f32>) -> f32 {
+    let bsnap = app.bridge.snapshot_for(raw_source);
+    let src_low = raw_source.to_lowercase();
+    let br_low = bsnap.browser.to_lowercase();
+    if bsnap.connected && !br_low.is_empty() && src_low.contains(&br_low) {
+        if let Some(bv) = bsnap.volume {
+            return bv;
+        }
+    }
+    wasapi_vol.unwrap_or(1.0)
+}
+
+fn apply_volume_cmd(app: &AppState, raw_source: &str, v: f32) {
+    let bsnap = app.bridge.snapshot_for(raw_source);
+    let src_low = raw_source.to_lowercase();
+    let br_low = bsnap.browser.to_lowercase();
+    if bsnap.connected && !br_low.is_empty() && src_low.contains(&br_low) && bsnap.volume.is_some() {
+        app.bridge
+            .send_for(raw_source, bridge::BridgeCommand::SetVolume(v));
+    } else {
+        app.media.send(MediaCommand::SetVolume(v));
+    }
+}
+
 fn execute_open_menu() {
     let target = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -1098,6 +1122,16 @@ fn render_tick() {
             media.repeat_mode = bsnap.repeat;
             media.can_shuffle = bsnap.can_shuffle;
             media.can_repeat = bsnap.can_repeat;
+            if !bsnap.app_name.is_empty() {
+                media.source_display_name = bsnap.app_name.clone();
+            }
+            if let Some(bv) = bsnap.volume {
+                media.app_volume = Some(bv);
+            }
+            if let Some(ref cb) = bsnap.cover_bytes {
+                media.cover_bytes = Some(std::sync::Arc::clone(cb));
+                media.cover_version = 1_000_000_000u64.wrapping_add(bsnap.cover_ver);
+            }
         }
 
         // Adaptive FPS throttling to keep live CPU usage ultra-low:
@@ -1128,17 +1162,6 @@ fn render_tick() {
             }
         }
 
-        // Restore persisted per-app volume once per app after startup
-        if media.has_session
-            && !media.source_display_name.is_empty()
-            && !app.restored_vol_apps.contains(&media.source_display_name)
-        {
-            app.restored_vol_apps
-                .insert(media.source_display_name.clone());
-            if let Some(&saved_v) = app.cfg.saved_app_volumes.get(&media.source_display_name) {
-                app.media.send(MediaCommand::SetVolume(saved_v));
-            }
-        }
         let vis_needed = ((app.cfg.taskbar_vis_placement != config::TaskbarVisPlacement::Off)
             || (app.player_mode == PlayerMode::Popup
                 && app.cfg.popup_vis_placement != config::PopupVisPlacement::Off)
@@ -1401,7 +1424,7 @@ unsafe extern "system" fn island_wnd_proc(
                     }
                     HK_ID_VOL_MUTE => {
                         let snap = app.media.snapshot();
-                        let cur = snap.app_volume.unwrap_or(1.0);
+                        let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
                         let nv = if cur > 0.005 {
                             app.pre_mute_vol = cur;
                             0.0
@@ -1410,7 +1433,7 @@ unsafe extern "system" fn island_wnd_proc(
                         } else {
                             0.5
                         };
-                        app.media.send(MediaCommand::SetVolume(nv));
+                        apply_volume_cmd(app, &snap.source_display_name, nv);
                         app.renderer.trigger_hud(render::HudKind::Volume(nv));
                         if !snap.source_display_name.is_empty() {
                             app.cfg
@@ -1421,10 +1444,10 @@ unsafe extern "system" fn island_wnd_proc(
                     }
                     HK_ID_VOL_UP | HK_ID_VOL_DOWN => {
                         let snap = app.media.snapshot();
-                        let cur = snap.app_volume.unwrap_or(1.0);
-                        let delta = if (wparam.0 as i32) == HK_ID_VOL_UP { 0.05 } else { -0.05 };
+                        let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
+                        let delta = if (wparam.0 as i32) == HK_ID_VOL_UP { 0.02 } else { -0.02 };
                         let nv = (cur + delta).clamp(0.0, 1.0);
-                        app.media.send(MediaCommand::SetVolume(nv));
+                        apply_volume_cmd(app, &snap.source_display_name, nv);
                         app.renderer.trigger_hud(render::HudKind::Volume(nv));
                         if !snap.source_display_name.is_empty() {
                             app.cfg
@@ -1576,10 +1599,10 @@ unsafe extern "system" fn island_wnd_proc(
                             )
                         {
                             let snap = app.media.snapshot();
-                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
                             let step = if delta > 0 { 0.02 } else { -0.02 };
                             let nv = (cur + step).clamp(0.0, 1.0);
-                            app.media.send(MediaCommand::SetVolume(nv));
+                            apply_volume_cmd(app, &snap.source_display_name, nv);
                             if !snap.source_display_name.is_empty() {
                                 app.cfg
                                     .saved_app_volumes
@@ -1793,7 +1816,7 @@ unsafe extern "system" fn player_wnd_proc(
                                 Some(app.player_renderer.zones.seek_ratio_at(x));
                         } else if app.player_vol_dragging {
                             let v = app.player_renderer.zones.volume_ratio_at(x, y);
-                            app.media.send(MediaCommand::SetVolume(v));
+                            apply_volume_cmd(app, &app.media.snapshot().source_display_name, v);
                         } else {
                             let is_fs = app.player_mode == PlayerMode::Fullscreen;
                             app.player_hover = app.player_renderer.zones.hit_test(x, y, is_fs);
@@ -1822,7 +1845,7 @@ unsafe extern "system" fn player_wnd_proc(
                         } else if hit == PlayerHit::VolumeBar {
                             app.player_vol_dragging = true;
                             let v = app.player_renderer.zones.volume_ratio_at(x, y);
-                            app.media.send(MediaCommand::SetVolume(v));
+                            apply_volume_cmd(app, &app.media.snapshot().source_display_name, v);
                             capture = true;
                         }
                     }
@@ -1850,10 +1873,10 @@ unsafe extern "system" fn player_wnd_proc(
                             )
                         {
                             let snap = app.media.snapshot();
-                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
                             let step = if delta > 0 { 0.02 } else { -0.02 };
                             let nv = (cur + step).clamp(0.0, 1.0);
-                            app.media.send(MediaCommand::SetVolume(nv));
+                            apply_volume_cmd(app, &snap.source_display_name, nv);
                             if !snap.source_display_name.is_empty() {
                                 app.cfg
                                     .saved_app_volumes
@@ -1928,7 +1951,7 @@ unsafe extern "system" fn player_wnd_proc(
                         } else {
                             app.pre_mute_vol.max(0.15)
                         };
-                        app.media.send(MediaCommand::SetVolume(next_v));
+                        apply_volume_cmd(app, &app.media.snapshot().source_display_name, next_v);
                         if !snap.source_display_name.is_empty() {
                             app.cfg
                                 .saved_app_volumes
@@ -2208,10 +2231,10 @@ app.studio_renderer.target_scroll_y = 0.0;
                             )
                         {
                             let snap = app.media.snapshot();
-                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
                             let step = if delta > 0 { 0.02 } else { -0.02 };
                             let nv = (cur + step).clamp(0.0, 1.0);
-                            app.media.send(MediaCommand::SetVolume(nv));
+                            apply_volume_cmd(app, &snap.source_display_name, nv);
                             if !snap.source_display_name.is_empty() {
                                 app.cfg
                                     .saved_app_volumes
@@ -2976,10 +2999,10 @@ unsafe extern "system" fn menu_wnd_proc(
                             )
                         {
                             let snap = app.media.snapshot();
-                            let cur = snap.app_volume.unwrap_or(1.0);
+                            let cur = current_volume_for(app, &snap.source_display_name, snap.app_volume);
                             let step = if delta > 0 { 0.02 } else { -0.02 };
                             let nv = (cur + step).clamp(0.0, 1.0);
-                            app.media.send(MediaCommand::SetVolume(nv));
+                            apply_volume_cmd(app, &snap.source_display_name, nv);
                             if !snap.source_display_name.is_empty() {
                                 app.cfg
                                     .saved_app_volumes

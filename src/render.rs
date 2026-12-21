@@ -1818,7 +1818,7 @@ impl IslandRenderer {
                     });
                 } else if vt > 0.02 && cfg.vpn_green_bg {
                     let g_col = if cfg.light_theme {
-                        color(0.05, 0.52, 0.27, (0.12 + 0.03 * pulse) * vt)
+                        color(0.08, 0.68, 0.34, (0.24 + 0.04 * pulse) * vt)
                     } else {
                         color(0.14, 0.86, 0.48, (0.14 + 0.04 * pulse) * vt)
                     };
@@ -1915,6 +1915,13 @@ impl IslandRenderer {
 
                         let dot_col = if busy {
                             color(0.98, 0.74, 0.24, 0.65 + 0.35 * pulse)
+                        } else if cfg.light_theme {
+                            color(
+                                lerp(0.45, 0.04, vt),
+                                lerp(0.48, 0.48, vt),
+                                lerp(0.55, 0.24, vt),
+                                lerp(0.88, 1.0, vt),
+                            )
                         } else {
                             color(
                                 lerp(0.45, 0.20, vt),
@@ -1935,6 +1942,8 @@ impl IslandRenderer {
                             };
                             let halo_col = if busy {
                                 color(0.98, 0.74, 0.24, 0.36 * (1.0 - pulse * 0.5))
+                            } else if cfg.light_theme {
+                                color(0.04, 0.48, 0.24, 0.24 * vt * (1.0 - pulse * 0.45))
                             } else {
                                 color(0.20, 0.92, 0.52, 0.28 * vt * (1.0 - pulse * 0.45))
                             };

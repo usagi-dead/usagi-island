@@ -339,7 +339,8 @@ impl SettingsStudioRenderer {
             let rt = &self.surface.rt;
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
-            // Outer RustyFiles neutral dark window (#191919, zero blue tint)
+            let lt = cfg.light_theme;
+            // Outer window background (WinUI 3 Light #F3F3F3 or RustyFiles Dark #282828)
             let win_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -350,13 +351,23 @@ impl SettingsStudioRenderer {
                 radiusX: 10.0,
                 radiusY: 10.0,
             };
-            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.1569, 0.1569, 0.1569, 1.0), None) {
+            let win_bg_col = if lt {
+                color(0.953, 0.953, 0.961, 1.0)
+            } else {
+                color(0.1569, 0.1569, 0.1569, 1.0)
+            };
+            if let Ok(bg) = rt.CreateSolidColorBrush(&win_bg_col, None) {
                 rt.FillRoundedRectangle(&win_rr, &bg);
             }
 
-            // WinUI 3 / RustyFiles NavigationView sidebar (#18181A)
+            // WinUI 3 / RustyFiles NavigationView sidebar
             let side_w = 214.0f32;
-            if let Ok(sb) = rt.CreateSolidColorBrush(&color(0.1255, 0.1255, 0.1255, 1.0), None) {
+            let side_bg_col = if lt {
+                color(0.918, 0.918, 0.928, 1.0)
+            } else {
+                color(0.1255, 0.1255, 0.1255, 1.0)
+            };
+            if let Ok(sb) = rt.CreateSolidColorBrush(&side_bg_col, None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -395,7 +406,12 @@ impl SettingsStudioRenderer {
             ));
 
             // Sidebar Header
-            if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, 0.98), None) {
+            let h_fg = if lt {
+                color(0.09, 0.09, 0.11, 0.96)
+            } else {
+                color(0.98, 0.99, 1.0, 0.98)
+            };
+            if let Ok(tb) = rt.CreateSolidColorBrush(&h_fg, None) {
                 let w_str: Vec<u16> = "Настройки".encode_utf16().collect();
                 rt.DrawText(
                     &w_str,
@@ -438,16 +454,16 @@ impl SettingsStudioRenderer {
                 bottom: 92.0,
             };
             let sh_hov = is_hov(search_rc);
-            if let Ok(sbg) = rt.CreateSolidColorBrush(
-                &if self.search_focused {
-                    color(0.15, 0.15, 0.15, 1.0)
-                } else if sh_hov {
-                    color(1.0, 1.0, 1.0, 0.075)
-                } else {
-                    color(1.0, 1.0, 1.0, 0.045)
-                },
-                None,
-            ) {
+            let s_bg_col = if lt {
+                color(1.0, 1.0, 1.0, 1.0)
+            } else if self.search_focused {
+                color(0.15, 0.15, 0.15, 1.0)
+            } else if sh_hov {
+                color(1.0, 1.0, 1.0, 0.075)
+            } else {
+                color(1.0, 1.0, 1.0, 0.045)
+            };
+            if let Ok(sbg) = rt.CreateSolidColorBrush(&s_bg_col, None) {
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: search_rc,
@@ -460,6 +476,8 @@ impl SettingsStudioRenderer {
             if let Ok(sbr) = rt.CreateSolidColorBrush(
                 &if self.search_focused {
                     color(acc[0], acc[1], acc[2], 0.85)
+                } else if lt {
+                    color(0.0, 0.0, 0.0, 0.14)
                 } else {
                     color(1.0, 1.0, 1.0, 0.09)
                 },
@@ -579,7 +597,13 @@ impl SettingsStudioRenderer {
                 let hov = is_hov(trc);
                 if on || hov {
                     if let Ok(nb) = rt.CreateSolidColorBrush(
-                        &if on {
+                        &if lt {
+                            if on {
+                                color(1.0, 1.0, 1.0, 0.96)
+                            } else {
+                                color(0.0, 0.0, 0.0, 0.05)
+                            }
+                        } else if on {
                             color(1.0, 1.0, 1.0, 0.075)
                         } else {
                             color(1.0, 1.0, 1.0, 0.04)
@@ -616,7 +640,13 @@ impl SettingsStudioRenderer {
                     }
                 }
                 if let Ok(fg) = rt.CreateSolidColorBrush(
-                    &if on {
+                    &if lt {
+                        if on {
+                            color(0.08, 0.08, 0.10, 0.98)
+                        } else {
+                            color(0.28, 0.30, 0.36, 0.92)
+                        }
+                    } else if on {
                         color(0.98, 0.99, 1.0, 0.98)
                     } else {
                         color(0.76, 0.79, 0.85, 0.88)
@@ -699,7 +729,14 @@ impl SettingsStudioRenderer {
                     None,
                 );
             }
-            if let Ok(ufg) = rt.CreateSolidColorBrush(&color(0.92, 0.94, 0.98, 0.94), None) {
+            if let Ok(ufg) = rt.CreateSolidColorBrush(
+                &if lt {
+                    color(0.10, 0.10, 0.12, 0.94)
+                } else {
+                    color(0.92, 0.94, 0.98, 0.94)
+                },
+                None,
+            ) {
                 let uw: Vec<u16> = upd_label.encode_utf16().collect();
                 rt.DrawText(
                     &uw,
@@ -713,6 +750,27 @@ impl SettingsStudioRenderer {
             self.controls
                 .push((upd_rc, StudioControl::CheckOrInstallUpdate));
 
+            let sbtn_bg = if lt {
+                color(1.0, 1.0, 1.0, 0.96)
+            } else {
+                color(1.0, 1.0, 1.0, 0.045)
+            };
+            let sbtn_hov = if lt {
+                color(0.94, 0.94, 0.96, 1.0)
+            } else {
+                color(1.0, 1.0, 1.0, 0.09)
+            };
+            let sbtn_br = if lt {
+                color(0.0, 0.0, 0.0, 0.12)
+            } else {
+                color(1.0, 1.0, 1.0, 0.08)
+            };
+            let sbtn_fg = if lt {
+                color(0.10, 0.10, 0.12, 0.94)
+            } else {
+                color(0.84, 0.87, 0.93, 0.90)
+            };
+
             let json_rc = D2D_RECT_F {
                 left: 12.0,
                 top: dip_h - 46.0,
@@ -720,11 +778,7 @@ impl SettingsStudioRenderer {
                 bottom: dip_h - 14.0,
             };
             if let Ok(jb) = rt.CreateSolidColorBrush(
-                &if is_hov(json_rc) {
-                    color(1.0, 1.0, 1.0, 0.09)
-                } else {
-                    color(1.0, 1.0, 1.0, 0.045)
-                },
+                &if is_hov(json_rc) { sbtn_hov } else { sbtn_bg },
                 None,
             ) {
                 rt.FillRoundedRectangle(
@@ -736,7 +790,7 @@ impl SettingsStudioRenderer {
                     &jb,
                 );
             }
-            if let Ok(jbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None) {
+            if let Ok(jbr) = rt.CreateSolidColorBrush(&sbtn_br, None) {
                 rt.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: json_rc,
@@ -748,7 +802,7 @@ impl SettingsStudioRenderer {
                     None,
                 );
             }
-            if let Ok(jfg) = rt.CreateSolidColorBrush(&color(0.84, 0.87, 0.93, 0.90), None) {
+            if let Ok(jfg) = rt.CreateSolidColorBrush(&sbtn_fg, None) {
                 let jw: Vec<u16> = "Открыть config.json".encode_utf16().collect();
                 rt.DrawText(
                     &jw,
@@ -780,11 +834,7 @@ impl SettingsStudioRenderer {
                 (imp_rc, "Импорт", StudioControl::ImportConfig),
             ] {
                 if let Ok(eb) = rt.CreateSolidColorBrush(
-                    &if is_hov(rc) {
-                        color(1.0, 1.0, 1.0, 0.09)
-                    } else {
-                        color(1.0, 1.0, 1.0, 0.04)
-                    },
+                    &if is_hov(rc) { sbtn_hov } else { sbtn_bg },
                     None,
                 ) {
                     rt.FillRoundedRectangle(
@@ -796,7 +846,7 @@ impl SettingsStudioRenderer {
                         &eb,
                     );
                 }
-                if let Ok(ebr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08), None) {
+                if let Ok(ebr) = rt.CreateSolidColorBrush(&sbtn_br, None) {
                     rt.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: rc,
@@ -808,7 +858,7 @@ impl SettingsStudioRenderer {
                         None,
                     );
                 }
-                if let Ok(efg) = rt.CreateSolidColorBrush(&color(0.84, 0.87, 0.93, 0.90), None) {
+                if let Ok(efg) = rt.CreateSolidColorBrush(&sbtn_fg, None) {
                     let ew: Vec<u16> = lbl.encode_utf16().collect();
                     rt.DrawText(
                         &ew,
@@ -847,7 +897,14 @@ impl SettingsStudioRenderer {
                     &cb,
                 );
             }
-            if let Ok(xb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.92), None) {
+            if let Ok(xb) = rt.CreateSolidColorBrush(
+                &if lt && !is_hov(close_rc) {
+                    color(0.12, 0.12, 0.14, 0.90)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.92)
+                },
+                None,
+            ) {
                 let cx = (close_rc.left + close_rc.right) * 0.5;
                 let cy = (close_rc.top + close_rc.bottom) * 0.5;
                 rt.DrawLine(
@@ -875,7 +932,7 @@ impl SettingsStudioRenderer {
 
             // Fixed page title above scroll area
             let page_title = tabs[self.active_tab.min(tabs.len() - 1)];
-            if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, 0.98), None) {
+            if let Ok(tb) = rt.CreateSolidColorBrush(&h_fg, None) {
                 let w_str: Vec<u16> = page_title.encode_utf16().collect();
                 rt.DrawText(
                     &w_str,
@@ -914,25 +971,67 @@ impl SettingsStudioRenderer {
             let mut y = start_y;
 
             let card_bg_b = rt
-                .CreateSolidColorBrush(&color(0.2000, 0.2000, 0.2000, 0.99 * tab_ease), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(1.0, 1.0, 1.0, 0.99 * tab_ease)
+                    } else {
+                        color(0.2000, 0.2000, 0.2000, 0.99 * tab_ease)
+                    },
+                    None,
+                )
                 .ok();
             let card_hov_b = rt
-                .CreateSolidColorBrush(&color(0.2275, 0.2275, 0.2275, 0.99 * tab_ease), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(0.93, 0.93, 0.95, 0.99 * tab_ease)
+                    } else {
+                        color(0.2275, 0.2275, 0.2275, 0.99 * tab_ease)
+                    },
+                    None,
+                )
                 .ok();
             let card_br_b = rt
-                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07 * tab_ease), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(0.0, 0.0, 0.0, 0.08 * tab_ease)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.07 * tab_ease)
+                    },
+                    None,
+                )
                 .ok();
             let title_b = rt
-                .CreateSolidColorBrush(&color(0.95, 0.96, 0.98, 0.96 * tab_ease), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(0.09, 0.09, 0.11, 0.96 * tab_ease)
+                    } else {
+                        color(0.95, 0.96, 0.98, 0.96 * tab_ease)
+                    },
+                    None,
+                )
                 .ok();
             let desc_b = rt
-                .CreateSolidColorBrush(&color(0.64, 0.67, 0.73, 0.88 * tab_ease), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(0.36, 0.38, 0.44, 0.92 * tab_ease)
+                    } else {
+                        color(0.64, 0.67, 0.73, 0.88 * tab_ease)
+                    },
+                    None,
+                )
                 .ok();
             let val_b = rt
                 .CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None)
                 .ok();
             let trk_b = rt
-                .CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None)
+                .CreateSolidColorBrush(
+                    &if lt {
+                        color(0.0, 0.0, 0.0, 0.14)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.14)
+                    },
+                    None,
+                )
                 .ok();
             let fil_b = rt
                 .CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.96), None)
@@ -1407,7 +1506,13 @@ impl SettingsStudioRenderer {
                     }
                     let chov = is_hov(combo_rc) || open_sel == Some(id);
                     if let Ok(cb) = rt.CreateSolidColorBrush(
-                        &if chov {
+                        &if lt {
+                            if chov {
+                                color(0.91, 0.91, 0.94, 0.99)
+                            } else {
+                                color(0.96, 0.96, 0.98, 0.99)
+                            }
+                        } else if chov {
                             color(0.22, 0.22, 0.24, 0.99)
                         } else {
                             color(0.2275, 0.2275, 0.2275, 0.99)
@@ -2386,9 +2491,9 @@ impl SettingsStudioRenderer {
                         let bhov = is_hov(btn_rc);
                         if let Ok(bb) = rt.CreateSolidColorBrush(
                             &if bhov {
-                                color(0.24, 0.24, 0.26, 0.99)
+                                if lt { color(0.88, 0.88, 0.92, 0.99) } else { color(0.24, 0.24, 0.26, 0.99) }
                             } else {
-                                color(0.2275, 0.2275, 0.2275, 0.99)
+                                if lt { color(0.93, 0.93, 0.96, 0.99) } else { color(0.2275, 0.2275, 0.2275, 0.99) }
                             },
                             None,
                         ) {
@@ -2583,6 +2688,8 @@ impl SettingsStudioRenderer {
                             if let Ok(cb) = rt.CreateSolidColorBrush(
                                 &if chov {
                                     color(0.90, 0.28, 0.32, 0.25)
+                                } else if lt {
+                                    color(0.93, 0.93, 0.96, 0.99)
                                 } else {
                                     color(0.2275, 0.2275, 0.2275, 0.99)
                                 },
@@ -2793,9 +2900,9 @@ impl SettingsStudioRenderer {
                             &if rec {
                                 color(acc[0], acc[1], acc[2], 0.22)
                             } else if khov {
-                                color(0.24, 0.24, 0.26, 0.99)
+                                if lt { color(0.88, 0.88, 0.92, 0.99) } else { color(0.24, 0.24, 0.26, 0.99) }
                             } else {
-                                color(0.2275, 0.2275, 0.2275, 0.99)
+                                if lt { color(0.93, 0.93, 0.96, 0.99) } else { color(0.2275, 0.2275, 0.2275, 0.99) }
                             },
                             None,
                         ) {
@@ -2993,9 +3100,9 @@ impl SettingsStudioRenderer {
                                     };
                                     if let Ok(bb) = rt.CreateSolidColorBrush(
                                         &if is_hov(brc) {
-                                            color(0.24, 0.24, 0.27, 0.99)
+                                            if lt { color(0.88, 0.88, 0.92, 0.99) } else { color(0.24, 0.24, 0.27, 0.99) }
                                         } else {
-                                            color(0.2275, 0.2275, 0.2275, 0.99)
+                                            if lt { color(0.93, 0.93, 0.96, 0.99) } else { color(0.2275, 0.2275, 0.2275, 0.99) }
                                         },
                                         None,
                                     ) {
@@ -3108,7 +3215,9 @@ impl SettingsStudioRenderer {
                         ] {
                             let bhov = is_hov(rc);
                             let bcol = if bhov {
-                                color(acc[0], acc[1], acc[2], 0.30)
+                                color(acc[0], acc[1], acc[2], if lt { 0.16 } else { 0.30 })
+                            } else if lt {
+                                color(0.95, 0.95, 0.97, 1.0)
                             } else {
                                 color(0.2275, 0.2275, 0.2275, 1.0)
                             };
@@ -3120,7 +3229,7 @@ impl SettingsStudioRenderer {
                             if let Ok(bb) = rt.CreateSolidColorBrush(&bcol, None) {
                                 rt.FillRoundedRectangle(&b_rr, &bb);
                             }
-                            if let Ok(bbr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14), None) {
+                            if let Ok(bbr) = rt.CreateSolidColorBrush(&sbtn_br, None) {
                                 rt.DrawRoundedRectangle(&b_rr, &bbr, 1.0, None);
                             }
                             let bw: Vec<u16> = lbl.encode_utf16().collect();
@@ -3231,6 +3340,8 @@ impl SettingsStudioRenderer {
                     if let Ok(bb) = rt.CreateSolidColorBrush(
                         &if bhov {
                             color(0.90, 0.28, 0.32, 0.28)
+                        } else if lt {
+                            color(0.93, 0.93, 0.96, 1.0)
                         } else {
                             color(0.2275, 0.2275, 0.2275, 1.0)
                         },
@@ -3312,7 +3423,11 @@ impl SettingsStudioRenderer {
                     bottom: menu_top + menu_h,
                 };
                 if let Ok(mbg) = rt.CreateSolidColorBrush(
-                    &color(0.215, 0.215, 0.215, 0.99 * dd_ease),
+                    &if lt {
+                        color(1.0, 1.0, 1.0, 0.99 * dd_ease)
+                    } else {
+                        color(0.215, 0.215, 0.215, 0.99 * dd_ease)
+                    },
                     None,
                 ) {
                     rt.FillRoundedRectangle(
@@ -3325,7 +3440,11 @@ impl SettingsStudioRenderer {
                     );
                 }
                 if let Ok(mbr) = rt.CreateSolidColorBrush(
-                    &color(1.0, 1.0, 1.0, 0.14 * dd_ease),
+                    &if lt {
+                        color(0.0, 0.0, 0.0, 0.14 * dd_ease)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.14 * dd_ease)
+                    },
                     None,
                 ) {
                     rt.DrawRoundedRectangle(
@@ -3354,7 +3473,13 @@ impl SettingsStudioRenderer {
                     };
                     if is_sel || is_hov(irc) {
                         if let Ok(hb) = rt.CreateSolidColorBrush(
-                            &if is_hov(irc) {
+                            &if lt {
+                                if is_hov(irc) {
+                                    color(0.0, 0.0, 0.0, 0.07)
+                                } else {
+                                    color(0.0, 0.0, 0.0, 0.04)
+                                }
+                            } else if is_hov(irc) {
                                 color(1.0, 1.0, 1.0, 0.10)
                             } else {
                                 color(1.0, 1.0, 1.0, 0.06)

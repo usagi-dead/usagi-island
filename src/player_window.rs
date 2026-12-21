@@ -1071,9 +1071,9 @@ impl ExpandedPlayerRenderer {
         let card_h = (card_rect.bottom - card_rect.top).max(40.0);
         // True concentric outer corner radius: inner (14px) + equal outer padding (16px) = 30px!
         let card_radius = if is_fs { 0.0 } else { 30.0 };
-        let is_light = !is_fs && cfg.light_theme;
+        let is_light = cfg.light_theme;
         let fg_rgb = if is_light { [0.08, 0.08, 0.10] } else { [1.0, 1.0, 1.0] };
-        let fg_muted = if is_light { [0.34, 0.36, 0.42] } else { [0.68, 0.71, 0.78] };
+        let fg_muted = if is_light { [0.38, 0.40, 0.46] } else { [0.68, 0.71, 0.78] };
         unsafe {
             let _ = SetWindowRgn(hwnd, HRGN::default(), false);
         }
@@ -1124,7 +1124,12 @@ impl ExpandedPlayerRenderer {
                 0.97
             };
             let base_bg = if is_light {
-                color(0.961, 0.961, 0.969, blur_alpha * alpha)
+                color(
+                    0.968,
+                    0.968,
+                    0.978,
+                    (if is_fs { 0.97 } else { 0.94 }) * alpha,
+                )
             } else if is_windhawk_card {
                 color(0.110, 0.110, 0.118, blur_alpha * alpha)
             } else {
@@ -1134,7 +1139,9 @@ impl ExpandedPlayerRenderer {
                 rt.FillRoundedRectangle(&card_rr, &bg);
             }
 
-            let glow_mul = if is_windhawk_card {
+            let glow_mul = if is_light {
+                0.12
+            } else if is_windhawk_card {
                 cfg.cover_glow_strength * 0.55
             } else {
                 1.0
@@ -1493,12 +1500,17 @@ impl ExpandedPlayerRenderer {
                         radiusY: 14.0,
                     };
                     let sub_bg = if is_light {
-                        color(0.0, 0.0, 0.0, 0.045 * alpha)
+                        color(1.0, 1.0, 1.0, 0.96 * alpha)
                     } else {
                         color(1.0, 1.0, 1.0, 0.065 * alpha)
                     };
                     if let Ok(fb) = rt.CreateSolidColorBrush(&sub_bg, None) {
                         rt.FillRoundedRectangle(&f_rr, &fb);
+                    }
+                    if is_light {
+                        if let Ok(fbr) = rt.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 0.08 * alpha), None) {
+                            rt.DrawRoundedRectangle(&f_rr, &fbr, 1.0, None);
+                        }
                     }
                     if cfg.popup_vis_placement == PopupVisPlacement::InsideFluentCard
                         && self.vis_fade > 0.01
@@ -1587,9 +1599,9 @@ impl ExpandedPlayerRenderer {
                     16.5,
                     false,
                     color(
-                        1.0,
-                        1.0,
-                        1.0,
+                        fg_rgb[0],
+                        fg_rgb[1],
+                        fg_rgb[2],
                         (if hover == PlayerHit::ToggleFullscreen {
                             1.0
                         } else {
@@ -1602,9 +1614,9 @@ impl ExpandedPlayerRenderer {
                     set_r,
                     17.5,
                     color(
-                        1.0,
-                        1.0,
-                        1.0,
+                        fg_rgb[0],
+                        fg_rgb[1],
+                        fg_rgb[2],
                         (if hover == PlayerHit::OpenSettings {
                             1.0
                         } else {
@@ -1640,7 +1652,10 @@ impl ExpandedPlayerRenderer {
                     bottom: row_y + 24.0,
                 };
                 rt.PushAxisAlignedClip(&t_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, alpha), None) {
+                if let Ok(tb) = rt.CreateSolidColorBrush(
+                    &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
+                    None,
+                ) {
                     let tw: Vec<u16> = title_txt.encode_utf16().collect();
                     rt.DrawText(
                         &tw,
@@ -2104,10 +2119,10 @@ impl ExpandedPlayerRenderer {
                     20.5 * self.next_btn_scale.value,
                     true,
                     color(
-                        1.0,
-                        1.0,
-                        1.0,
-                        (if hover == PlayerHit::Next { 1.0 } else { 0.94 }) * alpha,
+                        fg_rgb[0],
+                        fg_rgb[1],
+                        fg_rgb[2],
+                        (if hover == PlayerHit::Next { 1.0 } else { 0.90 }) * alpha,
                     ),
                 );
 
@@ -2607,11 +2622,11 @@ impl ExpandedPlayerRenderer {
                         }
                         let hov = hover == hit;
                         let bg_c = if hov && hit == PlayerHit::Close {
-                            color(0.92, 0.25, 0.32, 0.58 * btn_a)
+                            color(0.92, 0.25, 0.32, 0.72 * btn_a)
                         } else if hov {
-                            color(1.0, 1.0, 1.0, 0.16 * btn_a)
+                            color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.14 * btn_a)
                         } else {
-                            color(1.0, 1.0, 1.0, 0.07 * btn_a)
+                            color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.07 * btn_a)
                         };
                         if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
                             rt.FillRoundedRectangle(
@@ -2624,17 +2639,17 @@ impl ExpandedPlayerRenderer {
                             );
                         }
                     }
-                    icons.draw_sliders(rt, set_r, if is_fs { 17.0 } else { 14.5 }, color(1.0, 1.0, 1.0, 0.88 * btn_a));
+                    let act_ic = color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.88 * btn_a);
+                    let close_ic = if hover == PlayerHit::Close {
+                        color(1.0, 1.0, 1.0, 0.96 * btn_a)
+                    } else {
+                        act_ic
+                    };
+                    icons.draw_sliders(rt, set_r, if is_fs { 17.0 } else { 14.5 }, act_ic);
                     if !is_fs {
-                        icons.draw_fullscreen_toggle(
-                            rt,
-                            fs_r,
-                            14.0,
-                            false,
-                            color(1.0, 1.0, 1.0, 0.88 * btn_a),
-                        );
+                        icons.draw_fullscreen_toggle(rt, fs_r, 14.0, false, act_ic);
                     }
-                    icons.draw_close(rt, close_r, if is_fs { 16.0 } else { 13.5 }, color(1.0, 1.0, 1.0, 0.88 * btn_a));
+                    icons.draw_close(rt, close_r, if is_fs { 16.0 } else { 13.5 }, close_ic);
                 }
 
                 // Screen-bottom full-width visualizer in Fullscreen mode
@@ -3021,7 +3036,10 @@ impl ExpandedPlayerRenderer {
                     "Нет активного медиа".to_string()
                 };
 
-                if let Ok(tb) = rt.CreateSolidColorBrush(&color(0.98, 0.99, 1.0, alpha), None) {
+                if let Ok(tb) = rt.CreateSolidColorBrush(
+                    &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], alpha),
+                    None,
+                ) {
                     let tw: Vec<u16> = title_txt.encode_utf16().collect();
                     rt.DrawText(
                         &tw,
@@ -3043,9 +3061,10 @@ impl ExpandedPlayerRenderer {
                 }
                 y += th + 2.0;
 
-                if let Ok(ab) =
-                    rt.CreateSolidColorBrush(&color(0.75, 0.79, 0.87, 0.84 * alpha), None)
-                {
+                if let Ok(ab) = rt.CreateSolidColorBrush(
+                    &color(fg_muted[0], fg_muted[1], fg_muted[2], 0.88 * alpha),
+                    None,
+                ) {
                     let aw: Vec<u16> = artist_txt.encode_utf16().collect();
                     rt.DrawText(
                         &aw,
@@ -3330,7 +3349,7 @@ impl ExpandedPlayerRenderer {
                     }
                     if self.hov_like > 0.01 {
                         if let Ok(hb) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.12 * self.hov_like * fs_ba),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.10 * self.hov_like * fs_ba),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -3377,7 +3396,7 @@ impl ExpandedPlayerRenderer {
                     let l_col = if media.liked {
                         color(0.96, 0.28, 0.38, fs_ba)
                     } else {
-                        color(1.0, 1.0, 1.0, (0.65 + 0.32 * self.hov_like) * fs_ba)
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.65 + 0.32 * self.hov_like) * fs_ba)
                     };
                     let l_sz = (20.0 * self.like_scale.value * fs_bsc).clamp(13.0, 28.0);
                     icons.draw_heart(factory, rt, like_r, l_sz, media.liked, l_col);
@@ -3394,10 +3413,12 @@ impl ExpandedPlayerRenderer {
                     acc,
                     0.26 * alpha,
                 );
-                if let Ok(pb) = rt.CreateSolidColorBrush(
-                    &color(1.0, 1.0, 1.0, (0.13 + 0.09 * self.hov_play) * alpha),
-                    None,
-                ) {
+                let fs_play_fill = if is_light {
+                    color(1.0, 1.0, 1.0, (0.86 + 0.12 * self.hov_play) * alpha)
+                } else {
+                    color(1.0, 1.0, 1.0, (0.13 + 0.09 * self.hov_play) * alpha)
+                };
+                if let Ok(pb) = rt.CreateSolidColorBrush(&fs_play_fill, None) {
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: cx, y },
@@ -3428,20 +3449,25 @@ impl ExpandedPlayerRenderer {
                     );
                 }
                 let p_icon_sz = (if is_fs { 25.0 } else { 20.0 }) * self.play_btn_scale.value;
+                let fs_play_icon_col = if is_light {
+                    color(acc[0], acc[1], acc[2], alpha)
+                } else {
+                    color(1.0, 1.0, 1.0, alpha)
+                };
                 icons.draw_play_pause_morph(
                     factory,
                     rt,
                     play_sr,
                     p_icon_sz,
                     self.play_morph,
-                    color(1.0, 1.0, 1.0, alpha),
+                    fs_play_icon_col,
                 );
 
                 // Hover plates for Prev / Next
                 for (r, hv) in [(prev_r, self.hov_prev), (next_r, self.hov_next)] {
                     if hv > 0.01 {
                         if let Ok(hb) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.12 * hv * alpha),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.10 * hv * alpha),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -3464,7 +3490,7 @@ impl ExpandedPlayerRenderer {
                     prev_sr,
                     s_icon_sz * self.prev_btn_scale.value,
                     false,
-                    color(1.0, 1.0, 1.0, (0.86 + 0.14 * self.hov_prev) * alpha),
+                    color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.86 + 0.14 * self.hov_prev) * alpha),
                 );
                 icons.draw_skip(
                     factory,
@@ -3472,18 +3498,18 @@ impl ExpandedPlayerRenderer {
                     next_sr,
                     s_icon_sz * self.next_btn_scale.value,
                     true,
-                    color(1.0, 1.0, 1.0, (0.86 + 0.14 * self.hov_next) * alpha),
+                    color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.86 + 0.14 * self.hov_next) * alpha),
                 );
 
                 if show_shuf_rep {
                     if media.can_shuffle && (media.shuffle_active || self.hov_shuf > 0.01) {
                         let a_bg = if media.shuffle_active {
-                            0.16
+                            0.14
                         } else {
-                            0.11 * self.hov_shuf
+                            0.09 * self.hov_shuf
                         };
                         if let Ok(ab) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, a_bg * fs_ba),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], a_bg * fs_ba),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -3497,11 +3523,11 @@ impl ExpandedPlayerRenderer {
                         }
                     }
                     let fs_shuf_col = if !media.can_shuffle {
-                        color(1.0, 1.0, 1.0, 0.22 * fs_ba)
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.22 * fs_ba)
                     } else if media.shuffle_active {
                         color(acc[0], acc[1], acc[2], fs_ba)
                     } else {
-                        color(1.0, 1.0, 1.0, (0.55 + 0.40 * self.hov_shuf) * fs_ba)
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.55 + 0.40 * self.hov_shuf) * fs_ba)
                     };
                     icons.draw_shuffle(
                         factory,
@@ -3513,12 +3539,12 @@ impl ExpandedPlayerRenderer {
 
                     if media.can_repeat && (media.repeat_mode > 0 || self.hov_rep > 0.01) {
                         let a_bg = if media.repeat_mode > 0 {
-                            0.16
+                            0.14
                         } else {
-                            0.11 * self.hov_rep
+                            0.09 * self.hov_rep
                         };
                         if let Ok(ab) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, a_bg * fs_ba),
+                            &color(fg_rgb[0], fg_rgb[1], fg_rgb[2], a_bg * fs_ba),
                             None,
                         ) {
                             rt.FillRoundedRectangle(
@@ -3532,11 +3558,11 @@ impl ExpandedPlayerRenderer {
                         }
                     }
                     let fs_rep_col = if !media.can_repeat {
-                        color(1.0, 1.0, 1.0, 0.22 * fs_ba)
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.22 * fs_ba)
                     } else if media.repeat_mode > 0 {
                         color(acc[0], acc[1], acc[2], fs_ba)
                     } else {
-                        color(1.0, 1.0, 1.0, (0.55 + 0.40 * self.hov_rep) * fs_ba)
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.55 + 0.40 * self.hov_rep) * fs_ba)
                     };
                     icons.draw_repeat(
                         factory,
@@ -3596,10 +3622,33 @@ impl ExpandedPlayerRenderer {
 
                     let cur_vol = self.smooth_vol.clamp(0.0, 1.0);
                     if exp_t > 0.01 {
-                        if let Ok(pbg) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.11 * exp_t * alpha),
-                            None,
-                        ) {
+                        if is_light {
+                            // Subtle elevation shadow so the white volume capsule stands out cleanly on light studio backdrop
+                            if let Ok(shb) = rt.CreateSolidColorBrush(
+                                &color(0.0, 0.0, 0.0, 0.06 * exp_t * alpha),
+                                None,
+                            ) {
+                                rt.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F {
+                                            left: pill_rc.left - 1.0,
+                                            top: pill_rc.top + 2.0,
+                                            right: pill_rc.right + 1.0,
+                                            bottom: pill_rc.bottom + 4.0,
+                                        },
+                                        radiusX: pill_h * 0.5 + 1.0,
+                                        radiusY: pill_h * 0.5 + 1.0,
+                                    },
+                                    &shb,
+                                );
+                            }
+                        }
+                        let pill_bg_c = if is_light {
+                            color(1.0, 1.0, 1.0, 0.95 * exp_t * alpha)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.11 * exp_t * alpha)
+                        };
+                        if let Ok(pbg) = rt.CreateSolidColorBrush(&pill_bg_c, None) {
                             rt.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: pill_rc,
@@ -3609,10 +3658,12 @@ impl ExpandedPlayerRenderer {
                                 &pbg,
                             );
                         }
-                        if let Ok(prim) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, 0.16 * exp_t * alpha),
-                            None,
-                        ) {
+                        let pill_rim_c = if is_light {
+                            color(0.0, 0.0, 0.0, 0.13 * exp_t * alpha)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.16 * exp_t * alpha)
+                        };
+                        if let Ok(prim) = rt.CreateSolidColorBrush(&pill_rim_c, None) {
                             rt.DrawRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: pill_rc,
@@ -3639,14 +3690,22 @@ impl ExpandedPlayerRenderer {
                         right: pill_l + 32.0,
                         bottom: vy + 18.0,
                     };
-                    let spk_col = color(0.86, 0.90, 0.96, (0.78 + 0.20 * exp_t) * alpha);
+                    let spk_col = if is_light {
+                        color(fg_rgb[0], fg_rgb[1], fg_rgb[2], (0.82 + 0.16 * exp_t) * alpha)
+                    } else {
+                        color(0.86, 0.90, 0.96, (0.78 + 0.20 * exp_t) * alpha)
+                    };
                     if cur_vol < 0.01 {
                         icons.draw_speaker(
                             factory,
                             rt,
                             spk_rc,
                             16.0,
-                            color(0.86, 0.90, 0.96, 0.40 * alpha),
+                            if is_light {
+                                color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.38 * alpha)
+                            } else {
+                                color(0.86, 0.90, 0.96, 0.40 * alpha)
+                            },
                         );
                         if let Ok(xb) = rt.CreateSolidColorBrush(&spk_col, None) {
                             rt.DrawLine(
@@ -3666,9 +3725,12 @@ impl ExpandedPlayerRenderer {
                         let vbar_l = spk_x + 24.0;
                         let vbar_r = (pill_r - 58.0).max(vbar_l + 8.0);
                         let vth = 4.0f32;
-                        if let Ok(vtr) =
-                            rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.16 * vis_a), None)
-                        {
+                        let vtr_col = if is_light {
+                            color(0.0, 0.0, 0.0, 0.14 * vis_a)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.16 * vis_a)
+                        };
+                        if let Ok(vtr) = rt.CreateSolidColorBrush(&vtr_col, None) {
                             rt.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: D2D_RECT_F {
@@ -3722,9 +3784,12 @@ impl ExpandedPlayerRenderer {
                                 &vtb,
                             );
                         }
-                        if let Ok(vp_b) =
-                            rt.CreateSolidColorBrush(&color(0.78, 0.82, 0.90, 0.85 * vis_a), None)
-                        {
+                        let vp_col = if is_light {
+                            color(fg_rgb[0], fg_rgb[1], fg_rgb[2], 0.88 * vis_a)
+                        } else {
+                            color(0.78, 0.82, 0.90, 0.85 * vis_a)
+                        };
+                        if let Ok(vp_b) = rt.CreateSolidColorBrush(&vp_col, None) {
                             let pct: Vec<u16> = format!("{}%", (cur_vol * 100.0).round() as u32)
                                 .encode_utf16()
                                 .collect();
