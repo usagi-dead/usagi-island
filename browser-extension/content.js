@@ -138,24 +138,22 @@
     if (volRoot && vs) {
       volRoot.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
       volRoot.classList.add("expanded");
-      requestAnimationFrame(() => {
+      void vs.offsetHeight; // Force synchronous layout even when tab/window is minimized (rAF is paused in background!)
+      dispatchVolumeClick(vs, v - scVolOffset);
+      setTimeout(() => {
         if (seq !== scVolSeq) return;
-        dispatchVolumeClick(vs, v - scVolOffset);
+        const actual = readSoundCloudVolume(vs);
+        if (actual !== null && actual > 0.05 && actual < 0.95 && Math.abs(actual - v) > 0.004) {
+          scVolOffset = Math.max(-0.2, Math.min(0.2, scVolOffset + (actual - v)));
+          dispatchVolumeClick(vs, v - scVolOffset);
+        }
         setTimeout(() => {
           if (seq !== scVolSeq) return;
-          const actual = readSoundCloudVolume(vs);
-          if (actual !== null && actual > 0.05 && actual < 0.95 && Math.abs(actual - v) > 0.004) {
-            scVolOffset = Math.max(-0.2, Math.min(0.2, scVolOffset + (actual - v)));
-            dispatchVolumeClick(vs, v - scVolOffset);
-          }
-          setTimeout(() => {
-            if (seq !== scVolSeq) return;
-            volRoot.classList.remove("expanded");
-            volRoot.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
-            pushState();
-          }, 60);
+          volRoot.classList.remove("expanded");
+          volRoot.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+          pushState();
         }, 60);
-      });
+      }, 60);
     } else {
       setTimeout(() => { if (seq === scVolSeq) pushState(); }, 120);
     }
