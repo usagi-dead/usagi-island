@@ -37,12 +37,14 @@
         const vm = parseFloat(vs.getAttribute("aria-valuemax")) || 1.0;
         if (!isNaN(vn) && vm > 0) volume = Math.max(0, Math.min(1, vn / vm));
       }
-      const art = document.querySelector(".playControls__soundBadge .sc-artwork, .playbackSoundBadge__avatar .sc-artwork");
+      const art = document.querySelector('.playControls__soundBadge [style*="sndcdn.com"]')
+        || document.querySelector(".playControls__soundBadge .sc-artwork, .playbackSoundBadge__avatar .sc-artwork")
+        || document.querySelector('.playControls__soundBadge img');
       if (art) {
-        const bg = art.style.backgroundImage || getComputedStyle(art).backgroundImage || "";
-        const m = bg.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i);
-        if (m && m[1]) {
-          cover_url = m[1].replace(/-t\d+x\d+|-large|-badge|-small|-tiny/i, "-t500x500");
+        let raw = (art.tagName === "IMG" ? art.src : "") || art.style.backgroundImage || getComputedStyle(art).backgroundImage || "";
+        const m = raw.match(/https?:\/\/[^"')]+/i);
+        if (m && m[0]) {
+          cover_url = m[0].replace(/-t\d+x\d+|-large|-badge|-small|-tiny/i, "-t500x500");
         }
       }
     } else if (h.includes("yandex")) {
@@ -95,66 +97,74 @@
       || document.querySelector(".playControls button.sc-button-like");
   }
 
+  let scVolOffset = 0;
+  let scVolSeq = 0;
+
+  function dispatchVolumeClick(vs, vTarget) {
+    const bg = vs.querySelector(".volume__sliderBackground") || vs;
+    const rect = bg.getBoundingClientRect();
+    if (rect.height <= 8) return false;
+    const tv = Math.max(0, Math.min(1, vTarget));
+    const clientX = Math.round(rect.left + rect.width * 0.5);
+    const clientY = Math.round(rect.bottom - tv * rect.height);
+    const downOpts = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, buttons: 1 };
+    const upOpts = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0, buttons: 0 };
+    vs.dispatchEvent(new MouseEvent("mousedown", downOpts));
+    vs.dispatchEvent(new MouseEvent("mousemove", downOpts));
+    window.dispatchEvent(new MouseEvent("mouseup", upOpts));
+    vs.dispatchEvent(new MouseEvent("mouseup", upOpts));
+    return true;
+  }
+
+  function readSoundCloudVolume(vs) {
+    const vn = parseFloat(vs.getAttribute("aria-valuenow"));
+    const vm = parseFloat(vs.getAttribute("aria-valuemax")) || 1.0;
+    if (!isNaN(vn) && vm > 0) return Math.max(0, Math.min(1, vn / vm));
+    return null;
+  }
+
   function setSoundCloudVolume(val) {
+    const seq = ++scVolSeq;
     const v = Math.max(0, Math.min(1, Number(val)));
     const volRoot = document.querySelector(".playControls .volume, .volume");
     const vb = document.querySelector(".playControls .volume__button, .volume__button");
     const vs = document.querySelector(".playControls .volume__sliderWrapper, .volume__sliderWrapper");
     if (v <= 0.005) {
       if (vb && !vb.classList.contains("m-muted")) vb.click();
-      setTimeout(pushState, 120);
+      setTimeout(() => { if (seq === scVolSeq) pushState(); }, 100);
       return;
     }
     if (vb && vb.classList.contains("m-muted")) vb.click();
-    if (volRoot) {
+    if (volRoot && vs) {
+      volRoot.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
       volRoot.classList.add("expanded");
-      const bg = volRoot.querySelector(".volume__sliderBackground");
-      const clickAt = (targetV) => {
-        if (!bg) return;
-        const rect = bg.getBoundingClientRect();
-        if (rect.height > 8) {
-          const pad = 6;
-          const usableH = Math.max(4, rect.height - pad * 2);
-          const clientX = rect.left + rect.width * 0.5;
-          const clientY = (rect.bottom - pad) - Math.max(0, Math.min(1, targetV)) * usableH;
-          const opts = { bubbles: true, cancelable: true, clientX, clientY, button: 0, buttons: 1 };
-          bg.dispatchEvent(new MouseEvent("mousedown", opts));
-          bg.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
-        }
-      };
-      clickAt(v);
-      // 1-step precision correction if SoundCloud's internal track padding shifted it slightly
-      if (vs) {
-        const vn = parseFloat(vs.getAttribute("aria-valuenow"));
-        const vm = parseFloat(vs.getAttribute("aria-valuemax")) || 1.0;
-        if (!isNaN(vn) && vm > 0) {
-          const actual = vn / vm;
-          if (Math.abs(actual - v) > 0.01) {
-            clickAt(v + (v - actual));
+      requestAnimationFrame(() => {
+        if (seq !== scVolSeq) return;
+        dispatchVolumeClick(vs, v - scVolOffset);
+        setTimeout(() => {
+          if (seq !== scVolSeq) return;
+          const actual = readSoundCloudVolume(vs);
+          if (actual !== null && actual > 0.05 && actual < 0.95 && Math.abs(actual - v) > 0.004) {
+            scVolOffset = Math.max(-0.2, Math.min(0.2, scVolOffset + (actual - v)));
+            dispatchVolumeClick(vs, v - scVolOffset);
           }
-        }
-      }
-      setTimeout(() => volRoot.classList.remove("expanded"), 60);
+          setTimeout(() => {
+            if (seq !== scVolSeq) return;
+            volRoot.classList.remove("expanded");
+            volRoot.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+            pushState();
+          }, 60);
+        }, 60);
+      });
+    } else {
+      setTimeout(() => { if (seq === scVolSeq) pushState(); }, 120);
     }
-    setTimeout(pushState, 150);
   }
-
-  let volTimer = null;
-  let pendingVol = null;
 
   function runCmd(cmd, value) {
     const h = location.hostname || "";
     if (cmd === "set_volume" && h.includes("soundcloud")) {
-      pendingVol = value;
-      if (volTimer) clearTimeout(volTimer);
-      volTimer = setTimeout(() => {
-        volTimer = null;
-        if (pendingVol !== null) {
-          const v = pendingVol;
-          pendingVol = null;
-          setSoundCloudVolume(v);
-        }
-      }, 120);
+      setSoundCloudVolume(value);
       return;
     }
     let btn = null;

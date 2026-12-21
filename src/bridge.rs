@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
@@ -413,7 +413,20 @@ fn run_ws_server(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCo
                                         g.repeat = (r as u8).min(2);
                                     }
                                     if let Some(vol) = v.get("volume").and_then(|x| x.as_f64()) {
-                                        g.volume = Some((vol as f32).clamp(0.0, 1.0));
+                                        let incoming = (vol as f32).clamp(0.0, 1.0);
+                                        let ignore_quant = match g.volume {
+                                            Some(cur)
+                                                if incoming > 0.01
+                                                    && incoming < 0.99
+                                                    && (incoming - cur).abs() <= 0.015 =>
+                                            {
+                                                true
+                                            }
+                                            _ => false,
+                                        };
+                                        if !ignore_quant {
+                                            g.volume = Some(incoming);
+                                        }
                                     }
                                 }
                                 if let Some(cu) = v.get("cover_url").and_then(|x| x.as_str()) {
@@ -469,25 +482,25 @@ fn cdp_query_js() -> &'static str {
             const rb = document.querySelector('.repeatControl');
             can_repeat = !!(rb && !rb.disabled);
             if (rb) repeat = rb.classList.contains('m-one') ? 2 : (rb.classList.contains('m-all') ? 1 : 0);
-        } else if (h.includes('yandex') || document.title.includes('РЇРЅРґРµРєСЃ')) {
-            app = 'РЇРЅРґРµРєСЃ РњСѓР·С‹РєР°';
+        } else if (h.includes('yandex') || document.title.includes('Яндекс')) {
+            app = 'Яндекс Музыка';
             const bar = document.querySelector('[data-test-id="PLAYERBAR_DESKTOP"], [class*="PlayerBarDesktop"], [class*="VibePlayerBar"], section[class*="PlayerBar"]');
             const lb = (bar && bar.querySelector('button[data-test-id="LIKE_BUTTON"]'))
                 || Array.from(document.querySelectorAll('button[data-test-id="LIKE_BUTTON"]')).pop()
-                || document.querySelector('button[aria-label*="РќСЂР°РІРёС‚СЃСЏ"]');
+                || document.querySelector('button[aria-label*="Нравится"]');
             if (lb) liked = lb.getAttribute('aria-pressed') === 'true' || lb.classList.contains('d-like_on');
-            const sb = document.querySelector('button[data-test-id^="SHUFFLE_BUTTON"]') || document.querySelector('button[aria-label*="СЃР»СѓС‡Р°Р№РЅ"], button[aria-label*="РџРµСЂРµРјРµС€"]');
+            const sb = document.querySelector('button[data-test-id^="SHUFFLE_BUTTON"]') || document.querySelector('button[aria-label*="случайн"], button[aria-label*="Перемеш"]');
             can_shuffle = !!(sb && !sb.disabled);
             if (sb) {
                 const sdt = (sb.getAttribute('data-test-id') || '');
                 shuffle = sdt.includes('_ON') || sb.getAttribute('aria-pressed') === 'true';
             }
-            const rb = document.querySelector('button[data-test-id^="REPEAT_BUTTON"]') || document.querySelector('button[aria-label*="РџРѕРІС‚РѕСЂ"]');
+            const rb = document.querySelector('button[data-test-id^="REPEAT_BUTTON"]') || document.querySelector('button[aria-label*="Повтор"]');
             can_repeat = !!(rb && !rb.disabled);
             if (rb) {
                 const rdt = (rb.getAttribute('data-test-id') || '');
                 const ar = (rb.getAttribute('aria-label') || '').toLowerCase();
-                repeat = (rdt.includes('ONE') || ar.includes('С‚СЂРµРє') || ar.includes('one')) ? 2
+                repeat = (rdt.includes('ONE') || ar.includes('трек') || ar.includes('one')) ? 2
                     : (rdt.includes('CONTEXT') || rdt.includes('ALL') || rb.getAttribute('aria-pressed') === 'true' ? 1 : 0);
             }
         } else if (h.includes('spotify')) {
@@ -517,11 +530,11 @@ fn cdp_cmd_js(cmd: BridgeCommand) -> &'static str {
                 if (h.includes('soundcloud')) {
                     b = document.querySelector('.playControls__soundBadge .playbackSoundBadge__like')
                         || document.querySelector('.playControls button.sc-button-like');
-                } else if (h.includes('yandex') || document.title.includes('РЇРЅРґРµРєСЃ')) {
+                } else if (h.includes('yandex') || document.title.includes('Яндекс')) {
                     const bar = document.querySelector('[data-test-id="PLAYERBAR_DESKTOP"], [class*="PlayerBarDesktop"], [class*="VibePlayerBar"], section[class*="PlayerBar"]');
                     b = (bar && bar.querySelector('button[data-test-id="LIKE_BUTTON"]'))
                         || Array.from(document.querySelectorAll('button[data-test-id="LIKE_BUTTON"]')).pop()
-                        || document.querySelector('button[aria-label*="РќСЂР°РІРёС‚СЃСЏ"]');
+                        || document.querySelector('button[aria-label*="Нравится"]');
                 } else if (h.includes('spotify')) {
                     b = document.querySelector('button[data-testid="add-button"]');
                 }
@@ -532,7 +545,7 @@ fn cdp_cmd_js(cmd: BridgeCommand) -> &'static str {
             r#"(function(){
                 const b = document.querySelector('button[data-test-id^="SHUFFLE_BUTTON"]')
                     || document.querySelector('.shuffleControl, button[data-testid="control-button-shuffle"]')
-                    || document.querySelector('button[aria-label*="СЃР»СѓС‡Р°Р№РЅ"], button[aria-label*="РџРµСЂРµРјРµС€"]');
+                    || document.querySelector('button[aria-label*="случайн"], button[aria-label*="Перемеш"]');
                 if (b) b.click();
             })()"#
         }
@@ -540,7 +553,7 @@ fn cdp_cmd_js(cmd: BridgeCommand) -> &'static str {
             r#"(function(){
                 const b = document.querySelector('button[data-test-id^="REPEAT_BUTTON"]')
                     || document.querySelector('.repeatControl, button[data-testid="control-button-repeat"]')
-                    || document.querySelector('button[aria-label*="РџРѕРІС‚РѕСЂ"]');
+                    || document.querySelector('button[aria-label*="Повтор"]');
                 if (b) b.click();
             })()"#
         }
@@ -679,7 +692,7 @@ fn run_cdp_loop(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCom
 // ==================== 3. One-Click Desktop Shortcut Patcher ====================
 
 /// Finds SoundCloud, Yandex Music, and Spotify shortcuts in Start Menu, Desktop & Taskbar
-/// (matching ASCII TargetPath so Cyrillic filenames like "РЇРЅРґРµРєСЃ РњСѓР·С‹РєР°.lnk" always match!)
+/// (matching ASCII TargetPath so Cyrillic filenames like "Яндекс Музыка.lnk" always match!)
 /// and appends `--remote-debugging-port=9222/9223/9224` so CDP works automatically!
 pub fn patch_desktop_shortcuts() -> usize {
     let ps = r#"
@@ -741,20 +754,20 @@ Write-Output $count
 pub fn install_extension_helper() -> String {
     const MANIFEST: &str = include_str!("../browser-extension/manifest.json");
     const CONTENT: &str = include_str!("../browser-extension/content.js");
-    const GUIDE: &str = "=== РЈСЃС‚Р°РЅРѕРІРєР° СЂР°СЃС€РёСЂРµРЅРёСЏ Usagi Island (10 СЃРµРєСѓРЅРґ) ===\r\n\
+    const GUIDE: &str = "=== Установка расширения Usagi Island (10 секунд) ===\r\n\
 \r\n\
-РџРѕРґРґРµСЂР¶РёРІР°РµС‚: SoundCloud (РІРєР»Р°РґРєР° Рё Chrome PWA), РЇРЅРґРµРєСЃ РњСѓР·С‹РєР° (РІРµР±), Spotify (РІРµР±).\r\n\
+Поддерживает: SoundCloud (вкладка и Chrome PWA), Яндекс Музыка (веб), Spotify (веб).\r\n\
 \r\n\
-Р”Р»СЏ Chrome / Edge / Brave / РЇРЅРґРµРєСЃ.Р‘СЂР°СѓР·РµСЂР°:\r\n\
-1. РћС‚РєСЂРѕР№С‚Рµ РІ Р±СЂР°СѓР·РµСЂРµ СЃС‚СЂР°РЅРёС†Сѓ:  chrome://extensions\r\n\
-2. Р’ РїСЂР°РІРѕРј РІРµСЂС…РЅРµРј СѓРіР»Сѓ РІРєР»СЋС‡РёС‚Рµ В«Р РµР¶РёРј СЂР°Р·СЂР°Р±РѕС‚С‡РёРєР°В» (Developer mode).\r\n\
-3. РќР°Р¶РјРёС‚Рµ В«Р—Р°РіСЂСѓР·РёС‚СЊ СЂР°СЃРїР°РєРѕРІР°РЅРЅРѕРµ СЂР°СЃС€РёСЂРµРЅРёРµВ» (Load unpacked).\r\n\
-4. Р’СЃС‚Р°РІСЊС‚Рµ РїСѓС‚СЊ Рє СЌС‚РѕР№ РїР°РїРєРµ (РѕРЅ СѓР¶Рµ СЃРєРѕРїРёСЂРѕРІР°РЅ РІ Р±СѓС„РµСЂ РѕР±РјРµРЅР° вЂ” РїСЂРѕСЃС‚Рѕ РЅР°Р¶РјРёС‚Рµ Ctrl+V Рё Enter) Рё РЅР°Р¶РјРёС‚Рµ В«Р’С‹Р±РѕСЂ РїР°РїРєРёВ».\r\n\
-5. РћР±РЅРѕРІРёС‚Рµ РІРєР»Р°РґРєСѓ РёР»Рё PWA SoundCloud (F5) вЂ” РєРЅРѕРїРєРё Р›Р°Р№Рє, Shuffle Рё Repeat СЃСЂР°Р·Сѓ Р·Р°СЂР°Р±РѕС‚Р°СЋС‚!\r\n\
+Для Chrome / Edge / Brave / Яндекс.Браузера:\r\n\
+1. Откройте в браузере страницу:  chrome://extensions\r\n\
+2. В правом верхнем углу включите «Режим разработчика» (Developer mode).\r\n\
+3. Нажмите «Загрузить распакованное расширение» (Load unpacked).\r\n\
+4. Вставьте путь к этой папке (он уже скопирован в буфер обмена — просто нажмите Ctrl+V и Enter) и нажмите «Выбор папки».\r\n\
+5. Обновите вкладку или PWA SoundCloud (F5) — кнопки Лайк, Shuffle и Repeat сразу заработают!\r\n\
 \r\n\
-Р”Р»СЏ Firefox:\r\n\
-1. РћС‚РєСЂРѕР№С‚Рµ about:debugging#/runtime/this-firefox\r\n\
-2. РќР°Р¶РјРёС‚Рµ В«Р—Р°РіСЂСѓР·РёС‚СЊ РІСЂРµРјРµРЅРЅРѕРµ РґРѕРїРѕР»РЅРµРЅРёРµ...В» Рё РІС‹Р±РµСЂРёС‚Рµ manifest.json РёР· СЌС‚РѕР№ РїР°РїРєРё.\r\n";
+Для Firefox:\r\n\
+1. Откройте about:debugging#/runtime/this-firefox\r\n\
+2. Нажмите «Загрузить временное дополнение...» и выберите manifest.json из этой папки.\r\n";
 
     let base = std::env::var("APPDATA")
         .map(std::path::PathBuf::from)
@@ -763,7 +776,7 @@ pub fn install_extension_helper() -> String {
     let _ = std::fs::create_dir_all(&ext_dir);
     let _ = std::fs::write(ext_dir.join("manifest.json"), MANIFEST);
     let _ = std::fs::write(ext_dir.join("content.js"), CONTENT);
-    let _ = std::fs::write(ext_dir.join("РљРђРљ_РЈРЎРўРђРќРћР’РРўР¬.txt"), GUIDE);
+    let _ = std::fs::write(ext_dir.join("README_INSTALL.txt"), GUIDE);
 
     let path_str = ext_dir.to_string_lossy().to_string();
     let ps = format!(

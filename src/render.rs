@@ -1523,7 +1523,9 @@ impl IslandRenderer {
         let phys_w = (total_dip_w * scale).round() as i32;
         let phys_h = (total_dip_h * scale).round() as i32;
 
-        if media.cover_version != self.cover_version {
+        if media.cover_version != self.cover_version
+            || (self.cover_bitmap.is_none() && media.cover_bytes.is_some())
+        {
             self.cover_version = media.cover_version;
             self.cover_bitmap = media
                 .cover_bytes

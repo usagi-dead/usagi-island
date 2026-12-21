@@ -879,7 +879,6 @@ impl SettingsStudioRenderer {
                 right: dip_w - 14.0,
                 bottom: 44.0,
             };
-            self.controls.push((close_rc, StudioControl::Close));
             if let Ok(cb) = rt.CreateSolidColorBrush(
                 &if is_hov(close_rc) {
                     color(0.90, 0.24, 0.30, 0.72)
@@ -3538,6 +3537,7 @@ impl SettingsStudioRenderer {
             if let Ok(rim) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {
                 rt.DrawRoundedRectangle(&win_rr, &rim, 1.0, None);
             }
+            self.controls.push((close_rc, StudioControl::Close));
         }
 
         self.surface.end_and_present(hwnd);
