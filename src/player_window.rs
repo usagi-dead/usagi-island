@@ -2011,13 +2011,13 @@ impl ExpandedPlayerRenderer {
                 self.surface.draw_frosted_region(play_sr, play_rad, scale, 7, alpha);
                 // Dark smoked-glass tint so Play button stays sleek and never blinds the eye
                 let play_bg = if is_light {
-                    color(0.96, 0.96, 0.98, (0.38 + 0.12 * self.hov_play) * alpha)
+                    color(0.96, 0.96, 0.98, (0.42 + 0.12 * self.hov_play) * alpha)
                 } else {
                     color(
-                        0.08 + acc[0] * 0.06,
-                        0.08 + acc[1] * 0.06,
-                        0.10 + acc[2] * 0.06,
-                        (0.46 + 0.10 * self.hov_play) * alpha,
+                        0.24 + acc[0] * 0.12,
+                        0.24 + acc[1] * 0.12,
+                        0.27 + acc[2] * 0.12,
+                        (0.34 + 0.10 * self.hov_play) * alpha,
                     )
                 };
                 if let Ok(pb) = rt.CreateSolidColorBrush(&play_bg, None) {
@@ -3395,12 +3395,7 @@ impl ExpandedPlayerRenderer {
                     0.26 * alpha,
                 );
                 if let Ok(pb) = rt.CreateSolidColorBrush(
-                    &color(
-                        0.06,
-                        0.07,
-                        0.10,
-                        (0.52 + 0.12 * self.hov_play) * alpha,
-                    ),
+                    &color(1.0, 1.0, 1.0, (0.13 + 0.09 * self.hov_play) * alpha),
                     None,
                 ) {
                     rt.FillEllipse(
