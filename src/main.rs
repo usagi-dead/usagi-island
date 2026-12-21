@@ -542,12 +542,43 @@ fn enforce_topmost_above_dock_safe() {
             return;
         }
 
+        let mut island_rc = RECT::default();
+        if GetWindowRect(h_island, &mut island_rc).is_err() {
+            return;
+        }
+        let mut mon_rc = RECT::default();
+        let hmon = MonitorFromWindow(h_island, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            mon_rc = mi.rcMonitor;
+        }
+        let mon_w = (mon_rc.right - mon_rc.left).max(1);
+        let mon_h = (mon_rc.bottom - mon_rc.top).max(1);
+
         let mut cur = GetWindow(h_island, GW_HWNDPREV).unwrap_or_default();
         let mut covered_by_visible_external = false;
         let mut steps = 0;
         while !cur.is_invalid() && steps < 48 {
             if cur != h_player && cur != h_studio && cur != h_menu && IsWindowVisible(cur).as_bool()
             {
+                let mut cur_rc = RECT::default();
+                let overlaps = GetWindowRect(cur, &mut cur_rc).is_ok()
+                    && cur_rc.left < island_rc.right
+                    && cur_rc.right > island_rc.left
+                    && cur_rc.top < island_rc.bottom
+                    && cur_rc.bottom > island_rc.top;
+                if !overlaps {
+                    cur = GetWindow(cur, GW_HWNDPREV).unwrap_or_default();
+                    steps += 1;
+                    continue;
+                }
+                // If a fullscreen game/app covers this entire monitor, never fight it for Z-order.
+                if (cur_rc.right - cur_rc.left) >= mon_w && (cur_rc.bottom - cur_rc.top) >= mon_h {
+                    return;
+                }
                 let mut cls = [0u16; 128];
                 let clen = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(cur, &mut cls);
                 let cname = if clen > 0 {
@@ -1280,7 +1311,14 @@ unsafe extern "system" fn island_wnd_proc(
                 && lparam.0 != 0
             {
                 let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-                wp.hwndInsertAfter = HWND_TOPMOST;
+                if (wp.flags.0 & SWP_NOZORDER.0) == 0 {
+                    let is_d3d_fs = SHQueryUserNotificationState()
+                        .map(|st| st == QUNS_RUNNING_D3D_FULL_SCREEN)
+                        .unwrap_or(false);
+                    if !is_d3d_fs {
+                        wp.hwndInsertAfter = HWND_TOPMOST;
+                    }
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
