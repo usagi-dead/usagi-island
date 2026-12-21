@@ -28,7 +28,10 @@
       if (rb) repeat = rb.classList.contains("m-one") ? 2 : (rb.classList.contains("m-all") ? 1 : 0);
     } else if (h.includes("yandex")) {
       app = "Яндекс Музыка";
-      const lb = document.querySelector('button[data-test-id="LIKE_BUTTON"]') || document.querySelector('button[aria-label*="Нравится"]');
+      const bar = document.querySelector('[data-test-id="PLAYERBAR_DESKTOP"], [class*="PlayerBarDesktop"], [class*="VibePlayerBar"], section[class*="PlayerBar"]');
+      const lb = (bar && bar.querySelector('button[data-test-id="LIKE_BUTTON"]'))
+        || Array.from(document.querySelectorAll('button[data-test-id="LIKE_BUTTON"]')).pop()
+        || document.querySelector('button[aria-label*="Нравится"]');
       if (lb) liked = lb.getAttribute("aria-pressed") === "true" || lb.classList.contains("d-like_on");
       const sb = document.querySelector('button[data-test-id^="SHUFFLE_BUTTON"]') || document.querySelector('button[aria-label*="случайн"], button[aria-label*="Перемеш"]');
       can_shuffle = !!(sb && !sb.disabled);
@@ -80,7 +83,9 @@
       if (h.includes("soundcloud")) {
         btn = findSoundCloudLikeBtn();
       } else if (h.includes("yandex")) {
-        btn = document.querySelector('button[data-test-id="LIKE_BUTTON"]')
+        const bar = document.querySelector('[data-test-id="PLAYERBAR_DESKTOP"], [class*="PlayerBarDesktop"], [class*="VibePlayerBar"], section[class*="PlayerBar"]');
+        btn = (bar && bar.querySelector('button[data-test-id="LIKE_BUTTON"]'))
+          || Array.from(document.querySelectorAll('button[data-test-id="LIKE_BUTTON"]')).pop()
           || document.querySelector('button[aria-label*="Нравится"]');
       } else if (h.includes("spotify")) {
         btn = document.querySelector('button[data-testid="add-button"]');
