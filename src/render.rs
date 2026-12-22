@@ -1220,6 +1220,8 @@ pub struct IslandRenderer {
     pub btn_like_scale: Spring,
     pub btn_gear_scale: Spring,
     pub like_burst: f32,
+    pub unlike_burst: f32,
+    pub like_t: f32,
     pub last_liked: bool,
     pub hud_kind: Option<HudKind>,
     pub hud_timer: f32,
@@ -1288,6 +1290,8 @@ impl IslandRenderer {
             btn_like_scale: Spring::new(1.0),
             btn_gear_scale: Spring::new(1.0),
             like_burst: 0.0,
+            unlike_burst: 0.0,
+            like_t: 0.0,
             last_liked: false,
             hud_kind: None,
             hud_timer: 0.0,
@@ -1311,6 +1315,9 @@ impl IslandRenderer {
             self.hud_vol_bar.target = vc;
         } else if matches!(kind, HudKind::Like(true)) {
             self.hud_burst = 1.0;
+        } else if matches!(kind, HudKind::Like(false)) {
+            self.hud_burst = 1.0;
+            self.unlike_burst = 1.0;
         }
         self.hud_kind = Some(kind);
         self.hud_timer = 1.45;
@@ -1322,8 +1329,11 @@ impl IslandRenderer {
         if will_like {
             self.btn_like_scale.impulse(5.8);
             self.like_burst = 1.0;
+            self.unlike_burst = 0.0;
         } else {
-            self.btn_like_scale.impulse(-3.2);
+            self.btn_like_scale.impulse(-4.4);
+            self.unlike_burst = 1.0;
+            self.like_burst = 0.0;
         }
     }
 
@@ -1541,9 +1551,15 @@ impl IslandRenderer {
                     self.cover_fade = 0.0;
                 } else {
                     self.prev_cover_bitmap = None;
-                    self.cover_fade = 1.0;
+                    self.cover_fade = 0.0;
                 }
                 self.cover_bitmap = new_bmp;
+            } else {
+                if self.cover_bitmap.is_some() {
+                    self.prev_cover_bitmap = self.cover_bitmap.take();
+                    self.cover_fade = 0.0;
+                }
+                self.cover_bitmap = None;
             }
         }
         if self.cover_fade < 1.0 {
@@ -1599,6 +1615,14 @@ impl IslandRenderer {
         if self.like_burst > 0.0 {
             self.like_burst = (self.like_burst - dt * 2.4).max(0.0);
         }
+        if self.unlike_burst > 0.0 {
+            self.unlike_burst = (self.unlike_burst - dt * 2.6).max(0.0);
+        }
+        self.like_t = lerp(
+            self.like_t,
+            if media.liked { 1.0 } else { 0.0 },
+            (dt * 10.0).clamp(0.04, 0.35),
+        );
         if self.hud_timer > 0.0 {
             self.hud_timer = (self.hud_timer - dt).max(0.0);
         }
@@ -1631,12 +1655,20 @@ impl IslandRenderer {
         self.btn_gear_scale.step(dt, prof, spd * 1.2, bnc);
 
         let target_acc = if cfg.dynamic_cover_tint && media.has_session {
-            media.accent_rgb
+            if self.cover_bitmap.is_some() {
+                media.accent_rgb
+            } else {
+                [0.52, 0.72, 0.88]
+            }
         } else {
             [0.88, 0.72, 0.65]
         };
         let target_sec = if cfg.dynamic_cover_tint && media.has_session {
-            media.secondary_rgb
+            if self.cover_bitmap.is_some() {
+                media.secondary_rgb
+            } else {
+                [0.10, 0.14, 0.19]
+            }
         } else {
             [0.14, 0.16, 0.22]
         };
@@ -2230,6 +2262,70 @@ impl IslandRenderer {
                                 None,
                             );
                         }
+                    }
+                } else if is_vinyl {
+                    // Spinning miniature black vinyl disc when no cover art is present
+                    let vcx = (art_rect.left + art_rect.right) * 0.5;
+                    let vcy = (art_rect.top + art_rect.bottom) * 0.5;
+                    let vr = ((art_rect.right - art_rect.left) * 0.5).max(4.0);
+                    if let Ok(vb) = rt.CreateSolidColorBrush(&color(0.08, 0.085, 0.10, 1.0), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: vcx, y: vcy },
+                                radiusX: vr,
+                                radiusY: vr,
+                            },
+                            &vb,
+                        );
+                    }
+                    if let Ok(gr) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.12), None) {
+                        for frac in [0.78f32, 0.58f32] {
+                            rt.DrawEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: vcx, y: vcy },
+                                    radiusX: vr * frac,
+                                    radiusY: vr * frac,
+                                },
+                                &gr,
+                                0.7,
+                                None,
+                            );
+                        }
+                    }
+                    let rad = self.vinyl_angle.to_radians();
+                    if let Ok(sh) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.28), None) {
+                        for k in 0..2 {
+                            let a = rad + (k as f32) * std::f32::consts::PI;
+                            let p0 = D2D_POINT_2F {
+                                x: vcx + a.cos() * (vr * 0.44),
+                                y: vcy + a.sin() * (vr * 0.44),
+                            };
+                            let p1 = D2D_POINT_2F {
+                                x: vcx + a.cos() * (vr * 0.88),
+                                y: vcy + a.sin() * (vr * 0.88),
+                            };
+                            rt.DrawLine(p0, p1, &sh, 1.35, None);
+                        }
+                    }
+                    if let Ok(lb) = rt.CreateSolidColorBrush(&color(0.93, 0.91, 0.84, 1.0), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: vcx, y: vcy },
+                                radiusX: vr * 0.34,
+                                radiusY: vr * 0.34,
+                            },
+                            &lb,
+                        );
+                    }
+                    if let Ok(hb) = rt.CreateSolidColorBrush(&color(0.06, 0.065, 0.08, 1.0), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: vcx, y: vcy },
+                                radiusX: (vr * 0.14).max(1.8),
+                                radiusY: (vr * 0.14).max(1.8),
+                            },
+                            &hb,
+                        );
                     }
                 } else {
                     let ph_col = if cfg.light_theme {

@@ -657,32 +657,74 @@ impl VectorIcons {
             return;
         };
         let s = size / 24.0;
-        let sw = (1.85 * s).max(1.25);
+        let sw = (1.55 * s).max(1.15);
+        let beam_h = (3.1 * s).max(2.2);
+        let rx = 2.65 * s;
+        let ry = 2.05 * s;
 
-        let top_l = Self::map(bounds, size, 9.5, 6.5);
-        let top_r = Self::map(bounds, size, 18.5, 4.8);
-        let bot_l = Self::map(bounds, size, 9.5, 16.8);
-        let bot_r = Self::map(bounds, size, 18.5, 15.2);
+        // Centers of the two note heads
+        let c1 = Self::map(bounds, size, 7.2, 18.0);
+        let c2 = Self::map(bounds, size, 16.4, 16.1);
 
-        rt.DrawLine(bot_l, top_l, &brush, sw, &self.round_stroke);
-        rt.DrawLine(top_l, top_r, &brush, sw * 1.15, &self.round_stroke);
-        rt.DrawLine(bot_r, top_r, &brush, sw, &self.round_stroke);
+        // Stems flush onto the right edge of each oval head
+        let stem_x1 = c1.x + rx - sw;
+        let stem_x2 = c2.x + rx - sw;
+        let top_y1 = Self::map(bounds, size, 0.0, 6.2).y;
+        let top_y2 = Self::map(bounds, size, 0.0, 4.2).y;
 
-        let c1 = Self::map(bounds, size, 7.3, 17.2);
-        let c2 = Self::map(bounds, size, 16.3, 15.6);
+        // Crisp vertical stems (no bulbous round caps!)
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: stem_x1,
+                top: top_y1,
+                right: stem_x1 + sw,
+                bottom: c1.y,
+            },
+            &brush,
+        );
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: stem_x2,
+                top: top_y2,
+                right: stem_x2 + sw,
+                bottom: c2.y,
+            },
+            &brush,
+        );
+
+        // Clean filled angled parallelogram for the top beam (exact match to classic vinyl note!)
+        if let Ok(factory) = rt.GetFactory() {
+            if let Ok(geo) = factory.CreatePathGeometry() {
+                if let Ok(sink) = geo.Open() {
+                    sink.BeginFigure(
+                        D2D_POINT_2F { x: stem_x1, y: top_y1 },
+                        D2D1_FIGURE_BEGIN_FILLED,
+                    );
+                    sink.AddLine(D2D_POINT_2F { x: stem_x2 + sw, y: top_y2 });
+                    sink.AddLine(D2D_POINT_2F { x: stem_x2 + sw, y: top_y2 + beam_h });
+                    sink.AddLine(D2D_POINT_2F { x: stem_x1, y: top_y1 + beam_h });
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok() {
+                        rt.FillGeometry(&geo, &brush, None);
+                    }
+                }
+            }
+        }
+
+        // Clean oval note heads
         rt.FillEllipse(
             &D2D1_ELLIPSE {
                 point: c1,
-                radiusX: 2.4 * s,
-                radiusY: 1.9 * s,
+                radiusX: rx,
+                radiusY: ry,
             },
             &brush,
         );
         rt.FillEllipse(
             &D2D1_ELLIPSE {
                 point: c2,
-                radiusX: 2.4 * s,
-                radiusY: 1.9 * s,
+                radiusX: rx,
+                radiusY: ry,
             },
             &brush,
         );

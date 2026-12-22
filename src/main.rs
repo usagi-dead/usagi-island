@@ -1162,6 +1162,9 @@ fn render_tick() {
             if let Some(ref cb) = bsnap.cover_bytes {
                 media.cover_bytes = Some(std::sync::Arc::clone(cb));
                 media.cover_version = 1_000_000_000u64.wrapping_add(bsnap.cover_ver);
+            } else if bsnap.app_name == "SoundCloud" && bsnap.cover_url.is_empty() {
+                media.cover_bytes = None;
+                media.cover_version = 1_000_000_000u64.wrapping_add(bsnap.cover_ver);
             }
         }
 

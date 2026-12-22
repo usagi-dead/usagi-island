@@ -262,35 +262,22 @@ unsafe fn draw_fs_silk_waves(
         (acc[2] * 0.76 + 0.24).min(1.0),
     ];
 
-    // Push horizontal fade-out opacity mask so BOTH ends dissolve smoothly into 0% opacity!
-    let mut pushed_fade_layer = false;
-    let fade_stops = [
-        D2D1_GRADIENT_STOP { position: 0.00, color: color(1.0, 1.0, 1.0, 0.0) },
-        D2D1_GRADIENT_STOP { position: 0.18, color: color(1.0, 1.0, 1.0, 1.0) },
-        D2D1_GRADIENT_STOP { position: 0.82, color: color(1.0, 1.0, 1.0, 1.0) },
-        D2D1_GRADIENT_STOP { position: 1.00, color: color(1.0, 1.0, 1.0, 0.0) },
-    ];
-    if let Ok(fgs) = rt.CreateGradientStopCollection(&fade_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-        let flp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: D2D_POINT_2F { x: rect.left, y: mid_y },
-            endPoint: D2D_POINT_2F { x: rect.right, y: mid_y },
-        };
-        if let Ok(fade_brush) = rt.CreateLinearGradientBrush(&flp, None, &fgs) {
-            if let Ok(layer) = rt.CreateLayer(None) {
-                let lp = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS {
-                    contentBounds: rect,
-                    geometricMask: std::mem::ManuallyDrop::new(None),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: std::mem::ManuallyDrop::new(Some(fade_brush.into())),
-                    layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS_NONE,
-                };
-                rt.PushLayer(&lp, &layer);
-                pushed_fade_layer = true;
-            }
-        }
-    }
+    // Horizontal fade-out gradient properties (zero CreateLayer / zero COM leaks!)
+    let h_lp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: D2D_POINT_2F { x: rect.left, y: mid_y },
+        endPoint: D2D_POINT_2F { x: rect.right, y: mid_y },
+    };
+    let make_h_fade_brush = |rgb: [f32; 3], a: f32| {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.00, color: color(rgb[0], rgb[1], rgb[2], 0.0) },
+            D2D1_GRADIENT_STOP { position: 0.18, color: color(rgb[0], rgb[1], rgb[2], a) },
+            D2D1_GRADIENT_STOP { position: 0.82, color: color(rgb[0], rgb[1], rgb[2], a) },
+            D2D1_GRADIENT_STOP { position: 1.00, color: color(rgb[0], rgb[1], rgb[2], 0.0) },
+        ];
+        rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            .ok()
+            .and_then(|gs| rt.CreateLinearGradientBrush(&h_lp, None, &gs).ok())
+    };
 
     for (cycles, p_mul, p_off, energy, fill_a, stroke_a, stroke_w) in layers {
         let amp = (max_amp * (0.08 + energy * 0.92)).clamp(2.0, max_amp);
@@ -362,25 +349,15 @@ unsafe fn draw_fs_silk_waves(
                 }
                 sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
                 if sink.Close().is_ok() {
-                    if let Ok(gb) = rt.CreateSolidColorBrush(
-                        &color(acc[0], acc[1], acc[2], stroke_a * 0.42 * alpha),
-                        None,
-                    ) {
+                    if let Some(gb) = make_h_fade_brush(acc, stroke_a * 0.42 * alpha) {
                         rt.DrawGeometry(&line_geo, &gb, stroke_w * 3.0, None);
                     }
-                    if let Ok(cb) = rt.CreateSolidColorBrush(
-                        &color(core_rgb[0], core_rgb[1], core_rgb[2], stroke_a * alpha),
-                        None,
-                    ) {
+                    if let Some(cb) = make_h_fade_brush(core_rgb, stroke_a * alpha) {
                         rt.DrawGeometry(&line_geo, &cb, stroke_w, None);
                     }
                 }
             }
         }
-    }
-
-    if pushed_fade_layer {
-        rt.PopLayer();
     }
 }
 
@@ -544,6 +521,7 @@ pub struct ExpandedPlayerRenderer {
     cover_fade: f32,
     cover_version: u64,
     vinyl_bitmap: Option<ID2D1Bitmap>,
+    no_cover_sleeve_bitmap: Option<ID2D1Bitmap>,
     vinyl_out: Spring,
     backdrop_bitmap: Option<ID2D1Bitmap>,
     smooth_acc: [f32; 3],
@@ -574,6 +552,8 @@ pub struct ExpandedPlayerRenderer {
     pub hov_like: f32,
     pub like_scale: Spring,
     pub like_burst: f32,
+    pub unlike_burst: f32,
+    pub like_t: f32,
     pub bridge_t: f32,
     pub vis_fade: f32,
     pub smooth_ratio: f32,
@@ -680,6 +660,7 @@ impl ExpandedPlayerRenderer {
             cover_fade: 1.0,
             cover_version: 0,
             vinyl_bitmap: None,
+            no_cover_sleeve_bitmap: None,
             vinyl_out: Spring::new(1.0),
             backdrop_bitmap: None,
             smooth_acc: [0.85, 0.68, 0.58],
@@ -708,6 +689,8 @@ impl ExpandedPlayerRenderer {
             hov_like: 0.0,
             like_scale: Spring::new(1.0),
             like_burst: 1.0,
+            unlike_burst: 1.0,
+            like_t: 0.0,
             bridge_t: 0.0,
             vis_fade: 0.0,
             smooth_ratio: 0.0,
@@ -723,8 +706,11 @@ impl ExpandedPlayerRenderer {
         if will_like {
             self.like_scale.impulse(5.2);
             self.like_burst = 0.0;
+            self.unlike_burst = 1.0;
         } else {
-            self.like_scale.impulse(-2.8);
+            self.like_scale.impulse(-4.2);
+            self.unlike_burst = 0.0;
+            self.like_burst = 1.0;
         }
     }
 
@@ -984,6 +970,14 @@ impl ExpandedPlayerRenderer {
         if self.like_burst < 1.0 {
             self.like_burst = (self.like_burst + dt * 2.4).min(1.0);
         }
+        if self.unlike_burst < 1.0 {
+            self.unlike_burst = (self.unlike_burst + dt * 2.6).min(1.0);
+        }
+        self.like_t = lerp(
+            self.like_t,
+            if media.liked { 1.0 } else { 0.0 },
+            (dt * 10.0).clamp(0.04, 0.35),
+        );
 
         let phys_w = (win_rect.right - win_rect.left).max(1);
         let phys_h = (win_rect.bottom - win_rect.top).max(1);
@@ -1004,9 +998,15 @@ impl ExpandedPlayerRenderer {
                     self.cover_fade = 0.0;
                 } else {
                     self.prev_cover_bitmap = None;
-                    self.cover_fade = 1.0;
+                    self.cover_fade = 0.0;
                 }
                 self.cover_bitmap = new_bmp;
+            } else {
+                if self.cover_bitmap.is_some() {
+                    self.prev_cover_bitmap = self.cover_bitmap.take();
+                    self.cover_fade = 0.0;
+                }
+                self.cover_bitmap = None;
             }
         }
         if self.cover_fade < 1.0 {
@@ -1027,10 +1027,20 @@ impl ExpandedPlayerRenderer {
             0.0,
         );
 
+        let target_acc = if self.cover_bitmap.is_some() {
+            media.accent_rgb
+        } else {
+            [0.52, 0.72, 0.88]
+        };
+        let target_sec = if self.cover_bitmap.is_some() {
+            media.secondary_rgb
+        } else {
+            [0.10, 0.14, 0.19]
+        };
         let rate = (dt * 3.8).clamp(0.02, 0.25);
         for i in 0..3 {
-            self.smooth_acc[i] = lerp(self.smooth_acc[i], media.accent_rgb[i], rate);
-            self.smooth_sec[i] = lerp(self.smooth_sec[i], media.secondary_rgb[i], rate);
+            self.smooth_acc[i] = lerp(self.smooth_acc[i], target_acc[i], rate);
+            self.smooth_sec[i] = lerp(self.smooth_sec[i], target_sec[i], rate);
         }
         let bass = (bars[0] + bars[1] + bars[2]) / 3.0;
         self.smooth_bass = lerp(self.smooth_bass, bass, (dt * 12.0).clamp(0.05, 0.5));
@@ -1466,25 +1476,100 @@ impl ExpandedPlayerRenderer {
                         if is_vinyl { self.vinyl_angle } else { 0.0 },
                         alpha * cf,
                     );
-                } else {
-                    if let Ok(ph) =
-                        rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.06 * alpha), None)
-                    {
-                        rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: draw_art_rect,
-                                radiusX: art_rad,
-                                radiusY: art_rad,
-                            },
-                            &ph,
+                } else if is_vinyl {
+                    // Spinning vinyl record when no cover art is present in Popup Vinyl mode
+                    if self.vinyl_bitmap.is_none() {
+                        const VINYL_PNG: &[u8] = include_bytes!("../media/vinyl.png");
+                        self.vinyl_bitmap = self
+                            .surface
+                            .decode_bitmap(VINYL_PNG)
+                            .or_else(|| create_realistic_vinyl_bitmap(rt));
+                    }
+                    let vcx = (draw_art_rect.left + draw_art_rect.right) * 0.5;
+                    let vcy = (draw_art_rect.top + draw_art_rect.bottom) * 0.5;
+                    let vr = (draw_art_rect.right - draw_art_rect.left) * 0.5;
+                    if let Some(ref vbmp) = self.vinyl_bitmap {
+                        draw_rounded_bitmap(rt, vbmp, draw_art_rect, vr, 0.0, alpha);
+                    }
+                    let rad_ang = self.vinyl_angle.to_radians();
+                    if let Ok(gb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.09 * alpha), None) {
+                        for k in 0..6 {
+                            let a = rad_ang + (k as f32) * (std::f32::consts::TAU / 6.0);
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: vcx + a.cos() * vr * 0.42, y: vcy + a.sin() * vr * 0.42 },
+                                D2D_POINT_2F { x: vcx + a.cos() * vr * 0.88, y: vcy + a.sin() * vr * 0.88 },
+                                &gb,
+                                1.2,
+                                None,
+                            );
+                        }
+                    }
+                    if let Ok(lb) = rt.CreateSolidColorBrush(&color(0.93, 0.91, 0.84, 1.0 * alpha), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: vcx, y: vcy }, radiusX: vr * 0.34, radiusY: vr * 0.34 },
+                            &lb,
                         );
                     }
-                    icons.draw_music_note(
-                        rt,
-                        draw_art_rect,
-                        42.0,
-                        color(0.85, 0.88, 0.95, 0.65 * alpha),
-                    );
+                    if let Ok(hb) = rt.CreateSolidColorBrush(&color(0.05, 0.05, 0.06, 0.98 * alpha), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: vcx, y: vcy }, radiusX: 4.5, radiusY: 4.5 },
+                            &hb,
+                        );
+                    }
+                } else {
+                    // Frosted glass cover placeholder (matching the glass Play button style)
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: draw_art_rect,
+                        radiusX: art_rad,
+                        radiusY: art_rad,
+                    };
+                    let g_stops = if cfg.light_theme {
+                        [
+                            D2D1_GRADIENT_STOP { position: 0.0, color: color(1.0, 1.0, 1.0, 0.78 * alpha) },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: color(0.90, 0.91, 0.94, 0.56 * alpha) },
+                        ]
+                    } else {
+                        [
+                            D2D1_GRADIENT_STOP { position: 0.0, color: color(1.0, 1.0, 1.0, 0.14 * alpha) },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: color(1.0, 1.0, 1.0, 0.05 * alpha) },
+                        ]
+                    };
+                    if let Ok(gs) = rt.CreateGradientStopCollection(&g_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                        let lp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: D2D_POINT_2F { x: draw_art_rect.left, y: draw_art_rect.top },
+                            endPoint: D2D_POINT_2F { x: draw_art_rect.right, y: draw_art_rect.bottom },
+                        };
+                        if let Ok(gb) = rt.CreateLinearGradientBrush(&lp, None, &gs) {
+                            rt.FillRoundedRectangle(&rr, &gb);
+                        }
+                    }
+                    let brd_col = if cfg.light_theme {
+                        color(0.0, 0.0, 0.0, 0.10 * alpha)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.20 * alpha)
+                    };
+                    if let Ok(bb) = rt.CreateSolidColorBrush(&brd_col, None) {
+                        rt.DrawRoundedRectangle(&rr, &bb, 1.15, None);
+                    }
+                    let note_col = if cfg.light_theme {
+                        color(0.32, 0.34, 0.38, 1.0 * alpha)
+                    } else {
+                        color(0.76, 0.78, 0.82, 1.0 * alpha)
+                    };
+                    icons.draw_music_note(rt, draw_art_rect, 46.0, note_col);
+                }
+                if self.cover_bitmap.is_none() && self.cover_fade < 1.0 {
+                    if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                        let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                        draw_rounded_bitmap(
+                            rt,
+                            prev_bmp,
+                            draw_art_rect,
+                            art_rad,
+                            if is_vinyl { self.vinyl_angle } else { 0.0 },
+                            alpha * (1.0 - cf).max(0.0),
+                        );
+                    }
                 }
 
                 // Inside-Cover visualizer (pixel-perfectly clipped to cover art's rounded corners!)
@@ -2934,7 +3019,7 @@ impl ExpandedPlayerRenderer {
                         }
                         draw_rounded_bitmap(rt, bmp, lbl_rect, lbl_r, self.vinyl_angle, alpha * cf);
                     } else if let Ok(ab) =
-                        rt.CreateSolidColorBrush(&color(acc[0], acc[1], acc[2], 0.85 * alpha), None)
+                        rt.CreateSolidColorBrush(&color(0.93, 0.91, 0.84, 1.0 * alpha), None)
                     {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
@@ -2996,20 +3081,112 @@ impl ExpandedPlayerRenderer {
                         if is_vinyl { self.vinyl_angle } else { 0.0 },
                         alpha * cf,
                     );
-                } else {
-                    if let Ok(ph) =
-                        rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.07 * alpha), None)
-                    {
-                        rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: art_rect,
-                                radiusX: art_rad,
-                                radiusY: art_rad,
-                            },
-                            &ph,
+                } else if is_vinyl_sleeve {
+                    // Custom physical die-cut vinyl sleeve PNG (only in VinylSleeve fullscreen mode!)
+                    if self.no_cover_sleeve_bitmap.is_none() {
+                        const NO_COVER_SLEEVE_PNG: &[u8] =
+                            include_bytes!("../media/no_cover_sleeve.png");
+                        self.no_cover_sleeve_bitmap =
+                            self.surface.decode_bitmap(NO_COVER_SLEEVE_PNG);
+                    }
+                    if let Some(ref sbmp) = self.no_cover_sleeve_bitmap {
+                        draw_rounded_bitmap(rt, sbmp, art_rect, art_rad, 0.0, alpha);
+                    }
+                } else if is_vinyl {
+                    // Spinning vinyl record when no cover art is present in Fullscreen VinylDisc mode
+                    if self.vinyl_bitmap.is_none() {
+                        const VINYL_PNG: &[u8] = include_bytes!("../media/vinyl.png");
+                        self.vinyl_bitmap = self
+                            .surface
+                            .decode_bitmap(VINYL_PNG)
+                            .or_else(|| create_realistic_vinyl_bitmap(rt));
+                    }
+                    let vcx = (art_rect.left + art_rect.right) * 0.5;
+                    let vcy = (art_rect.top + art_rect.bottom) * 0.5;
+                    let vr = (art_rect.right - art_rect.left) * 0.5;
+                    if let Some(ref vbmp) = self.vinyl_bitmap {
+                        draw_rounded_bitmap(rt, vbmp, art_rect, vr, 0.0, alpha);
+                    }
+                    let rad_ang = self.vinyl_angle.to_radians();
+                    if let Ok(gb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.08 * alpha), None) {
+                        for k in 0..6 {
+                            let a = rad_ang + (k as f32) * (std::f32::consts::TAU / 6.0);
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: vcx + a.cos() * vr * 0.42, y: vcy + a.sin() * vr * 0.42 },
+                                D2D_POINT_2F { x: vcx + a.cos() * vr * 0.88, y: vcy + a.sin() * vr * 0.88 },
+                                &gb,
+                                1.5,
+                                None,
+                            );
+                        }
+                    }
+                    if let Ok(lb) = rt.CreateSolidColorBrush(&color(0.93, 0.91, 0.84, 1.0 * alpha), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: vcx, y: vcy }, radiusX: vr * 0.34, radiusY: vr * 0.34 },
+                            &lb,
                         );
                     }
-                    icons.draw_music_note(rt, art_rect, 48.0, color(1.0, 1.0, 1.0, 0.65 * alpha));
+                    if let Ok(hb) = rt.CreateSolidColorBrush(&color(0.05, 0.05, 0.06, 0.98 * alpha), None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: vcx, y: vcy }, radiusX: 6.0, radiusY: 6.0 },
+                            &hb,
+                        );
+                    }
+                } else {
+                    // Frosted glass cover placeholder (same clean glass card + note as Popup)
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: art_rect,
+                        radiusX: art_rad,
+                        radiusY: art_rad,
+                    };
+                    let g_stops = if cfg.light_theme {
+                        [
+                            D2D1_GRADIENT_STOP { position: 0.0, color: color(1.0, 1.0, 1.0, 0.78 * alpha) },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: color(0.90, 0.91, 0.94, 0.56 * alpha) },
+                        ]
+                    } else {
+                        [
+                            D2D1_GRADIENT_STOP { position: 0.0, color: color(1.0, 1.0, 1.0, 0.14 * alpha) },
+                            D2D1_GRADIENT_STOP { position: 1.0, color: color(1.0, 1.0, 1.0, 0.05 * alpha) },
+                        ]
+                    };
+                    if let Ok(gs) = rt.CreateGradientStopCollection(&g_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                        let lp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: D2D_POINT_2F { x: art_rect.left, y: art_rect.top },
+                            endPoint: D2D_POINT_2F { x: art_rect.right, y: art_rect.bottom },
+                        };
+                        if let Ok(gb) = rt.CreateLinearGradientBrush(&lp, None, &gs) {
+                            rt.FillRoundedRectangle(&rr, &gb);
+                        }
+                    }
+                    let brd_col = if cfg.light_theme {
+                        color(0.0, 0.0, 0.0, 0.10 * alpha)
+                    } else {
+                        color(1.0, 1.0, 1.0, 0.20 * alpha)
+                    };
+                    if let Ok(bb) = rt.CreateSolidColorBrush(&brd_col, None) {
+                        rt.DrawRoundedRectangle(&rr, &bb, 1.25, None);
+                    }
+                    let note_col = if cfg.light_theme {
+                        color(0.32, 0.34, 0.38, 1.0 * alpha)
+                    } else {
+                        color(0.76, 0.78, 0.82, 1.0 * alpha)
+                    };
+                    let note_sz = ((art_rect.right - art_rect.left) * 0.20).clamp(44.0, 86.0);
+                    icons.draw_music_note(rt, art_rect, note_sz, note_col);
+                }
+                if self.cover_bitmap.is_none() && self.cover_fade < 1.0 {
+                    if let Some(ref prev_bmp) = self.prev_cover_bitmap {
+                        let cf = 1.0 - (1.0 - self.cover_fade).powi(3);
+                        draw_rounded_bitmap(
+                            rt,
+                            prev_bmp,
+                            art_rect,
+                            art_rad,
+                            if is_vinyl { self.vinyl_angle } else { 0.0 },
+                            alpha * (1.0 - cf).max(0.0),
+                        );
+                    }
                 }
                 if let Ok(ab) =
                     rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.14 * alpha), None)
@@ -3284,23 +3461,33 @@ impl ExpandedPlayerRenderer {
                             cfg.popup_progress_glow
                         };
                         if p_glow {
-                            for &(pad, ga) in &[(7.5f32, 0.07f32), (4.5, 0.13), (2.2, 0.20)] {
-                                if let Ok(gl_b) = rt.CreateSolidColorBrush(
-                                    &color(acc[0], acc[1], acc[2], ga * alpha),
-                                    None,
-                                ) {
+                            // Smooth feathered vertical gradient glow (zero stepped rings, blends seamlessly into thumb bloom!)
+                            let glow_h = 11.0f32;
+                            let g_stops = [
+                                D2D1_GRADIENT_STOP { position: 0.00, color: color(acc[0], acc[1], acc[2], 0.0) },
+                                D2D1_GRADIENT_STOP { position: 0.30, color: color(acc[0], acc[1], acc[2], 0.07 * alpha) },
+                                D2D1_GRADIENT_STOP { position: 0.50, color: color(acc[0], acc[1], acc[2], 0.24 * alpha) },
+                                D2D1_GRADIENT_STOP { position: 0.70, color: color(acc[0], acc[1], acc[2], 0.07 * alpha) },
+                                D2D1_GRADIENT_STOP { position: 1.00, color: color(acc[0], acc[1], acc[2], 0.0) },
+                            ];
+                            if let Ok(gs) = rt.CreateGradientStopCollection(&g_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                                let lp = windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                                    startPoint: D2D_POINT_2F { x: bl, y: y - glow_h },
+                                    endPoint: D2D_POINT_2F { x: bl, y: y + glow_h },
+                                };
+                                if let Ok(gb) = rt.CreateLinearGradientBrush(&lp, None, &gs) {
                                     rt.FillRoundedRectangle(
                                         &D2D1_ROUNDED_RECT {
                                             rect: D2D_RECT_F {
-                                                left: bl - pad * 0.4,
-                                                top: y - track_h * 0.5 - pad,
-                                                right: kx + pad * 0.4,
-                                                bottom: y + track_h * 0.5 + pad,
+                                                left: bl,
+                                                top: y - glow_h,
+                                                right: kx,
+                                                bottom: y + glow_h,
                                             },
-                                            radiusX: track_h * 0.5 + pad,
-                                            radiusY: track_h * 0.5 + pad,
+                                            radiusX: glow_h * 0.35,
+                                            radiusY: glow_h * 0.35,
                                         },
-                                        &gl_b,
+                                        &gb,
                                     );
                                 }
                             }

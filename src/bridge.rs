@@ -123,7 +123,7 @@ impl MediaBridge {
     fn read_slot(slot: &Arc<Mutex<BridgeSnapshot>>) -> BridgeSnapshot {
         let mut snap = slot.lock().map(|g| g.clone()).unwrap_or_default();
         if let Some(t) = snap.updated_at {
-            if t.elapsed() > Duration::from_secs(6) {
+            if t.elapsed() > Duration::from_secs(30) {
                 snap.connected = false;
             }
         } else {
@@ -430,7 +430,11 @@ fn run_ws_server(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCo
                                     }
                                 }
                                 if let Some(cu) = v.get("cover_url").and_then(|x| x.as_str()) {
-                                    if !cu.is_empty() && cu != g.cover_url {
+                                    if cu.is_empty() && !g.cover_url.is_empty() {
+                                        g.cover_url.clear();
+                                        g.cover_bytes = None;
+                                        g.cover_ver = g.cover_ver.wrapping_add(1);
+                                    } else if !cu.is_empty() && cu != g.cover_url {
                                         g.cover_url = cu.to_string();
                                         let url_owned = cu.to_string();
                                         let st_dl = Arc::clone(&st);

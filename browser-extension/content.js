@@ -44,7 +44,10 @@
         let raw = (art.tagName === "IMG" ? art.src : "") || art.style.backgroundImage || getComputedStyle(art).backgroundImage || "";
         const m = raw.match(/https?:\/\/[^"')]+/i);
         if (m && m[0]) {
-          cover_url = m[0].replace(/-t\d+x\d+|-large|-badge|-small|-tiny/i, "-t500x500");
+          const low = m[0].toLowerCase();
+          if (!low.includes("default_avatar") && !low.includes("placeholder")) {
+            cover_url = m[0].replace(/-t\d+x\d+|-large|-badge|-small|-tiny/i, "-t500x500");
+          }
         }
       }
     } else if (h.includes("yandex")) {
