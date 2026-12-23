@@ -56,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
     SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, WINDOWPOS, WM_ACTIVATE,
-    WM_APP, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -1325,6 +1325,20 @@ unsafe extern "system" fn island_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_DISPLAYCHANGE => {
+            execute_sync_island();
+            let cur_mode = APP.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| b.as_ref().map(|a| (a.hwnd_island, a.player_mode)))
+            });
+            if let Some((hi, pm)) = cur_mode {
+                if pm != PlayerMode::Hidden {
+                    post_player_mode(hi, pm);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_SYNC_ISLAND_POS => {
             execute_sync_island();
             LRESULT(0)
@@ -1375,6 +1389,28 @@ unsafe extern "system" fn island_wnd_proc(
                         app.hidden_by_fs = false;
                         HIDDEN_BY_FS_FLAG.store(false, Ordering::Relaxed);
                         show_change = Some(true);
+                    }
+                    // Self-heal anchor position if a 4:3 fullscreen game shifted Monitor 2's virtual coordinates
+                    if app.cfg.position_mode == PositionMode::Anchor && !app.dragging_island {
+                        let (wx, wy, _, _) = compute_island_rect(app.hwnd_island, &app.cfg);
+                        let mut cur_rc = RECT::default();
+                        if GetWindowRect(app.hwnd_island, &mut cur_rc).is_ok()
+                            && ((cur_rc.left - wx).abs() > 2 || (cur_rc.top - wy).abs() > 2)
+                        {
+                            let _ = PostMessageW(app.hwnd_island, WM_SYNC_ISLAND_POS, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                    if app.player_mode == PlayerMode::Fullscreen {
+                        let mon = target_monitor_rect(&app.cfg, app.hwnd_island);
+                        let mut prc = RECT::default();
+                        if GetWindowRect(app.hwnd_player, &mut prc).is_ok()
+                            && ((prc.left - mon.left).abs() > 2
+                                || (prc.top - mon.top).abs() > 2
+                                || (prc.right - mon.right).abs() > 2
+                                || (prc.bottom - mon.bottom).abs() > 2)
+                        {
+                            post_player_mode(app.hwnd_island, PlayerMode::Fullscreen);
+                        }
                     }
                     // Reliable fallback: auto-close Popup if foreground focus moved to another window
                     if app.player_mode == PlayerMode::Popup
@@ -1479,6 +1515,7 @@ unsafe extern "system" fn island_wnd_proc(
                         };
                         apply_volume_cmd(app, &snap.source_display_name, nv);
                         app.renderer.trigger_hud(render::HudKind::Volume(nv));
+                        app.player_renderer.trigger_vol_hud();
                         if !snap.source_display_name.is_empty() {
                             app.cfg
                                 .saved_app_volumes
@@ -1493,6 +1530,7 @@ unsafe extern "system" fn island_wnd_proc(
                         let nv = (cur + delta).clamp(0.0, 1.0);
                         apply_volume_cmd(app, &snap.source_display_name, nv);
                         app.renderer.trigger_hud(render::HudKind::Volume(nv));
+                        app.player_renderer.trigger_vol_hud();
                         if !snap.source_display_name.is_empty() {
                             app.cfg
                                 .saved_app_volumes
@@ -1611,7 +1649,8 @@ unsafe extern "system" fn island_wnd_proc(
                     if let Some(app) = borrow.as_mut() {
                         let hit = app.renderer.zones.hit_test(x, y);
                         app.renderer.trigger_press_bounce(hit);
-                        app.dragging_island = !app.cfg.lock_free_position;
+                        app.dragging_island = app.cfg.position_mode == PositionMode::Free
+                            && !app.cfg.lock_free_position;
                         app.drag_moved = false;
                         let _ = GetCursorPos(&mut app.drag_start_cursor);
                         let mut wr = RECT::default();
@@ -1688,14 +1727,13 @@ unsafe extern "system" fn island_wnd_proc(
                 app.dragging_island = false;
                 app.drag_moved = false;
 
-                if was_dragged {
+                if was_dragged && app.cfg.position_mode == PositionMode::Free {
                     let mut wr = RECT::default();
                     let _ = GetWindowRect(hwnd, &mut wr);
-                    app.cfg.position_mode = PositionMode::Free;
                     app.cfg.free_x = wr.left;
                     app.cfg.free_y = wr.top;
                     let _ = app.cfg.save();
-                } else {
+                } else if !was_dragged {
                     match app.renderer.zones.hit_test(x, y) {
                         HitZone::Prev => app.media.send(MediaCommand::Previous),
                         HitZone::PlayPause => app.media.send(MediaCommand::TogglePlayPause),
@@ -2566,6 +2604,14 @@ app.studio_renderer.target_scroll_y = 0.0;
                         app.cfg.fs_vinyl_retract_on_pause = !app.cfg.fs_vinyl_retract_on_pause;
                         let _ = app.cfg.save();
                     }
+                    StudioControl::ToggleMiniLikeAlwaysVisible => {
+                        app.cfg.mini_like_always_visible = !app.cfg.mini_like_always_visible;
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::ToggleMiniVisClipCapsule => {
+                        app.cfg.mini_vis_clip_capsule = !app.cfg.mini_vis_clip_capsule;
+                        let _ = app.cfg.save();
+                    }
                     StudioControl::ToggleFsBlur => {
                         app.cfg.fs_blur = !app.cfg.fs_blur;
                         let _ = app.cfg.save();
@@ -2788,6 +2834,7 @@ app.studio_renderer.target_scroll_y = 0.0;
                             SliderId::OffsetY => app.cfg.offset_y = def.offset_y,
                             SliderId::VisSensitivity => app.cfg.vis_sensitivity = def.vis_sensitivity,
                             SliderId::MiniVisGain => app.cfg.mini_vis_gain = def.mini_vis_gain,
+                            SliderId::MiniVisBleedY => app.cfg.mini_vis_bleed_y = def.mini_vis_bleed_y,
                             SliderId::PopupVisGain => app.cfg.popup_vis_gain = def.popup_vis_gain,
                             SliderId::FsVisGain => app.cfg.fs_vis_gain = def.fs_vis_gain,
                             SliderId::VisLowFreq => app.cfg.vis_low_freq = def.vis_low_freq,

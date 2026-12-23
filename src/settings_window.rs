@@ -49,6 +49,7 @@ pub enum SliderId {
     OffsetY,
     VisSensitivity,
     MiniVisGain,
+    MiniVisBleedY,
     PopupVisGain,
     FsVisGain,
     VisLowFreq,
@@ -121,6 +122,8 @@ pub enum StudioControl {
     ToggleLightTheme,
     ToggleFsBlur,
     ToggleFsVinylRetractOnPause,
+    ToggleMiniLikeAlwaysVisible,
+    ToggleMiniVisClipCapsule,
     ToggleCoverTint,
     ToggleMarquee,
     ToggleHoverExpand,
@@ -1248,7 +1251,8 @@ impl SettingsStudioRenderer {
                                     ratio: f32,
                                     sid: SliderId,
                                     ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
-                let h = 68.0f32;
+                let extra_h = if desc.chars().count() > 88 { 16.0f32 } else { 0.0 };
+                let h = 68.0f32 + extra_h;
                 let rc = D2D_RECT_F {
                     left: px,
                     top: *y_pos,
@@ -1304,7 +1308,7 @@ impl SettingsStudioRenderer {
                                 left: rc.left + 16.0,
                                 top: rc.top + 27.0,
                                 right: rc.right - 84.0,
-                                bottom: rc.top + 43.0,
+                                bottom: rc.top + 43.0 + extra_h,
                             },
                             db,
                             Default::default(),
@@ -1351,7 +1355,7 @@ impl SettingsStudioRenderer {
                         rt.DrawText(&rw, &self.chip_fmt, &rst_rc, &rfg, Default::default(), Default::default());
                     }
                     ctrls.push((rst_rc, StudioControl::ResetSlider(sid)));
-                    let ty = rc.top + 50.0;
+                    let ty = rc.top + 50.0 + extra_h;
                     let trc = D2D_RECT_F {
                         left: rc.left + 16.0,
                         top: ty,
@@ -1707,6 +1711,16 @@ impl SettingsStudioRenderer {
                             .collect(),
                         &mut self.controls,
                     );
+                    if cfg.hover_controls && cfg.mini_like_pos != crate::config::MiniLikePos::Off {
+                        draw_toggle_card(
+                            &mut y,
+                            "Всегда показывать кнопку лайка",
+                            "Оставляет сердечко видимым без наведения; при наведении остальные кнопки плавно сдвигают его",
+                            cfg.mini_like_always_visible,
+                            StudioControl::ToggleMiniLikeAlwaysVisible,
+                            &mut self.controls,
+                        );
+                    }
                     if cfg.progress_bar_style != ProgressBarStyle::Off {
                         draw_toggle_card(
                             &mut y,
@@ -1825,6 +1839,28 @@ impl SettingsStudioRenderer {
                         tv_items,
                         &mut self.controls,
                     );
+                    if cfg.taskbar_vis_placement == TaskbarVisPlacement::AroundCover {
+                        draw_toggle_card(
+                            &mut y,
+                            "Обрезать визуализатор по капсуле",
+                            "Жёстко обрезает свечение «Вокруг фото» строго по границам капсулы мини-плеера",
+                            cfg.mini_vis_clip_capsule,
+                            StudioControl::ToggleMiniVisClipCapsule,
+                            &mut self.controls,
+                        );
+                        if !cfg.mini_vis_clip_capsule {
+                            let val_str = format!("{} px", cfg.mini_vis_bleed_y.round() as i32);
+                            draw_slider_card(
+                                &mut y,
+                                "Вылет визуализатора по вертикали",
+                                "Ограничивает вылет свечения сверху и снизу (0 px — по капсуле, 3 px — по краю панели задач), не трогая вылет по бокам",
+                                &val_str,
+                                (cfg.mini_vis_bleed_y / 12.0).clamp(0.0, 1.0),
+                                SliderId::MiniVisBleedY,
+                                &mut self.controls,
+                            );
+                        }
+                    }
                     if cfg.taskbar_vis_placement != TaskbarVisPlacement::Off
                         && cfg.taskbar_vis_placement != TaskbarVisPlacement::AroundCover
                     {
@@ -3569,6 +3605,7 @@ pub fn apply_slider_ratio(cfg: &mut AppConfig, id: SliderId, ratio: f32) {
         SliderId::OffsetY => cfg.offset_y = (r * 80.0).round() as i32,
         SliderId::VisSensitivity => cfg.vis_sensitivity = 0.4 + r * 2.6,
         SliderId::MiniVisGain => cfg.mini_vis_gain = 0.3 + r * 2.7,
+        SliderId::MiniVisBleedY => cfg.mini_vis_bleed_y = (r * 12.0).round(),
         SliderId::PopupVisGain => cfg.popup_vis_gain = 0.3 + r * 2.7,
         SliderId::FsVisGain => cfg.fs_vis_gain = 0.3 + r * 2.7,
         SliderId::VisLowFreq => {

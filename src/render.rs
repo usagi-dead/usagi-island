@@ -2172,16 +2172,35 @@ impl IslandRenderer {
                 if cfg.taskbar_vis_placement == TaskbarVisPlacement::AroundCover
                     && media.is_playing
                 {
-                    draw_visualizer_around_rect(
-                        rt,
-                        bars,
-                        art_rect,
-                        art_rad,
-                        acc,
-                        cfg.vis_opacity.max(0.95),
-                        cfg.vis_sensitivity * cfg.mini_vis_gain * 1.45,
-                        10.5,
-                    );
+                    let draw_around = || {
+                        draw_visualizer_around_rect(
+                            rt,
+                            bars,
+                            art_rect,
+                            art_rad,
+                            acc,
+                            cfg.vis_opacity.max(0.95),
+                            cfg.vis_sensitivity * cfg.mini_vis_gain * 1.45,
+                            10.5,
+                        );
+                    };
+                    if cfg.mini_vis_clip_capsule {
+                        with_rounded_clip(factory, rt, mr, radius, draw_around);
+                    } else {
+                        let bleed = cfg.mini_vis_bleed_y.clamp(0.0, 14.0);
+                        let clip_r = D2D_RECT_F {
+                            left: 0.0,
+                            top: mr.top - bleed,
+                            right: total_dip_w,
+                            bottom: mr.bottom + bleed,
+                        };
+                        rt.PushAxisAlignedClip(
+                            &clip_r,
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        draw_around();
+                        rt.PopAxisAlignedClip();
+                    }
                 }
 
                 if let Some(ref bmp) = self.cover_bitmap {
@@ -2398,27 +2417,31 @@ impl IslandRenderer {
                     );
                 }
 
-                // Vector Prev / Play-Pause / Next (+ optional Like)
+                // Vector Prev / Play-Pause / Next (+ optional Like, including always-visible pinned Like!)
                 let rev = self.controls_reveal.value.clamp(0.0, 1.15);
-                if rev > 0.04 {
-                    let alpha_rev = rev.clamp(0.0, 1.0);
+                let show_like = media.bridge_connected
+                    && cfg.mini_like_pos != crate::config::MiniLikePos::Off;
+                let pin_like = show_like && cfg.hover_controls && cfg.mini_like_always_visible;
+                if rev > 0.04 || pin_like {
+                    let alpha_rev = if rev > 0.04 { rev.clamp(0.0, 1.0) } else { 0.0 };
+                    let hud_fade = (1.0 - self.hud_t.value.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    let like_alpha = (if pin_like { 1.0 } else { alpha_rev }) * hud_fade;
                     let slide = (1.0 - alpha_rev) * 16.0;
-                    let show_like = media.bridge_connected
-                        && cfg.mini_like_pos != crate::config::MiniLikePos::Off;
 
                     let (prev_r, play_r, next_r, like_r_opt) = if show_like
                         && cfg.mini_like_pos == crate::config::MiniLikePos::Right
                     {
+                        let l_slide = if pin_like { 0.0 } else { slide };
                         let lr = D2D_RECT_F {
-                            left: cursor_x - btn_sz + slide,
+                            left: cursor_x - btn_sz + l_slide,
                             top: btn_y,
-                            right: cursor_x + slide,
+                            right: cursor_x + l_slide,
                             bottom: btn_y + btn_sz,
                         };
                         let nr = D2D_RECT_F {
-                            left: lr.left - btn_sz - 2.0,
+                            left: lr.left - btn_sz - 2.0 + slide,
                             top: btn_y,
-                            right: lr.left - 2.0,
+                            right: lr.left - 2.0 + slide,
                             bottom: btn_y + btn_sz,
                         };
                         let plr = D2D_RECT_F {
@@ -2454,12 +2477,22 @@ impl IslandRenderer {
                             bottom: btn_y + btn_sz,
                         };
                         let lr_opt = if show_like {
-                            Some(D2D_RECT_F {
-                                left: pr.left - btn_sz - 2.0,
-                                top: btn_y,
-                                right: pr.left - 2.0,
-                                bottom: btn_y + btn_sz,
-                            })
+                            if pin_like {
+                                let shift = (btn_sz * 3.0 + 6.0) * alpha_rev;
+                                Some(D2D_RECT_F {
+                                    left: cursor_x - btn_sz - shift,
+                                    top: btn_y,
+                                    right: cursor_x - shift,
+                                    bottom: btn_y + btn_sz,
+                                })
+                            } else {
+                                Some(D2D_RECT_F {
+                                    left: pr.left - btn_sz - 2.0,
+                                    top: btn_y,
+                                    right: pr.left - 2.0,
+                                    bottom: btn_y + btn_sz,
+                                })
+                            }
                         } else {
                             None
                         };
@@ -2470,11 +2503,15 @@ impl IslandRenderer {
                         zones.next = next_r;
                         zones.play_pause = play_r;
                         zones.prev = prev_r;
+                    }
+                    if like_alpha > 0.5 {
                         if let Some(lr) = like_r_opt {
                             zones.like = lr;
                         }
                     }
-                    if show_like {
+                    if pin_like {
+                        cursor_x -= (btn_sz + 4.0) + (btn_sz * 3.0 + 6.0) * alpha_rev;
+                    } else if show_like {
                         cursor_x -= (btn_sz * 4.0 + 10.0) * alpha_rev;
                     } else {
                         cursor_x -= (btn_sz * 3.0 + 8.0) * alpha_rev;
@@ -2603,16 +2640,13 @@ impl IslandRenderer {
                             }
                         }
                         let like_s = scale_rect_about_center(lr, self.btn_like_scale.value);
-                        let lc = if media.liked {
-                            color(0.98, 0.28, 0.40, 0.98 * alpha_rev)
-                        } else {
-                            color(
-                                fg_i,
-                                fg_i,
-                                fg_i,
-                                (if hover == HitZone::Like { 1.0 } else { 0.88 }) * alpha_rev,
-                            )
-                        };
+                        let lt = self.like_t.clamp(0.0, 1.0);
+                        let lc = color(
+                            lerp(fg_i, 0.98, lt),
+                            lerp(fg_i, 0.28, lt),
+                            lerp(fg_i, 0.40, lt),
+                            lerp(if hover == HitZone::Like { 1.0 } else { 0.88 }, 0.98, lt) * like_alpha,
+                        );
                         icons.draw_heart(
                             factory,
                             rt,

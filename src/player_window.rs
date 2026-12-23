@@ -532,6 +532,7 @@ pub struct ExpandedPlayerRenderer {
     play_morph: f32,
     wave_phase: f32,
     fs_vol_expand: f32,
+    fs_vol_hud_timer: f32,
     fs_top_bar_reveal: f32,
 
     /// macOS Physics Springs
@@ -671,6 +672,7 @@ impl ExpandedPlayerRenderer {
             play_morph: 0.0,
             wave_phase: 0.0,
             fs_vol_expand: 0.0,
+            fs_vol_hud_timer: 0.0,
             fs_top_bar_reveal: 0.0,
             open_spring: Spring::new(0.0),
             closing_to_hidden: false,
@@ -700,6 +702,10 @@ impl ExpandedPlayerRenderer {
             last_track_sig: String::new(),
             zones: PlayerZones::default(),
         })
+    }
+
+    pub fn trigger_vol_hud(&mut self) {
+        self.fs_vol_hud_timer = 1.65;
     }
 
     pub fn trigger_like_anim(&mut self, will_like: bool) {
@@ -967,6 +973,9 @@ impl ExpandedPlayerRenderer {
         self.last_liked = media.liked;
         self.like_scale.target = if hover == PlayerHit::Like { 1.14 } else { 1.0 };
         self.like_scale.step(dt, prof, spd * 1.25, bnc);
+        if self.fs_vol_hud_timer > 0.0 {
+            self.fs_vol_hud_timer = (self.fs_vol_hud_timer - dt).max(0.0);
+        }
         if self.like_burst < 1.0 {
             self.like_burst = (self.like_burst + dt * 2.4).min(1.0);
         }
@@ -3854,12 +3863,13 @@ impl ExpandedPlayerRenderer {
                 if is_fs && cfg.popup_show_volume {
                   if let Some(target_vol) = media.app_volume {
                     self.smooth_vol = lerp(self.smooth_vol, target_vol.clamp(0.0, 1.0), (dt * 16.0).min(1.0));
-                    let target_exp =
-                        if matches!(hover, PlayerHit::VolumeBar | PlayerHit::VolumeIcon) {
-                            1.0f32
-                        } else {
-                            0.0f32
-                        };
+                    let target_exp = if matches!(hover, PlayerHit::VolumeBar | PlayerHit::VolumeIcon)
+                        || self.fs_vol_hud_timer > 0.0
+                    {
+                        1.0f32
+                    } else {
+                        0.0f32
+                    };
                     self.fs_vol_expand = lerp(self.fs_vol_expand, target_exp, (dt * 14.0).min(1.0));
                     let exp_t = self.fs_vol_expand.clamp(0.0, 1.0);
 
