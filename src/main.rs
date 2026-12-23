@@ -3397,7 +3397,7 @@ fn main() {
         });
 
         let _ = ShowWindow(hwnd_island, SW_SHOWNOACTIVATE);
-        SetTimer(hwnd_island, TIMER_RENDER, 8, None);
+        SetTimer(hwnd_island, TIMER_RENDER, 16, None);
         SetTimer(hwnd_island, TIMER_TOPMOST, 220, None);
         SetTimer(hwnd_island, TIMER_SLOW, 1500, None);
 
