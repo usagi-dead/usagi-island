@@ -1,13 +1,113 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const MAX_WS_CONNECTIONS: usize = 16;
+const MAX_COVER_URL_LEN: usize = 2048;
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h == "0.0.0.0"
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
+/// Strictly validates a cover image URL: only public `https://` or `http://` URLs,
+/// no control characters/whitespace, no userinfo, and no loopback/private hosts.
+fn is_valid_cover_url(url: &str) -> bool {
+    if url.is_empty() || url.len() > MAX_COVER_URL_LEN {
+        return false;
+    }
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let rest = if let Some(r) = url.strip_prefix("https://") {
+        r
+    } else if let Some(r) = url.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|s| &s[1..])
+            .unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    !is_private_or_loopback_host(host)
+}
+
+fn is_allowed_ws_origin(origin: &str) -> bool {
+    let o = origin.trim();
+    if o.is_empty() {
+        return false;
+    }
+    let low = o.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "https://soundcloud.com"
+            | "https://music.yandex.ru"
+            | "https://music.yandex.com"
+            | "https://open.spotify.com"
+    ) || low
+        .strip_prefix("chrome-extension://")
+        .map(|id| !id.is_empty() && !id.contains('/'))
+        .unwrap_or(false)
+        || low
+            .strip_prefix("moz-extension://")
+            .map(|id| !id.is_empty() && !id.contains('/'))
+            .unwrap_or(false)
+}
+
+struct WsConnGuard(Arc<AtomicUsize>);
+impl Drop for WsConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn download_cover_url(url: &str) -> Option<Vec<u8>> {
+    if !is_valid_cover_url(url) {
+        return None;
+    }
     static CACHE: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(g) = cache.lock() {
@@ -16,7 +116,19 @@ fn download_cover_url(url: &str) -> Option<Vec<u8>> {
         }
     }
     let out = Command::new("curl.exe")
-        .args(["-sL", "--max-time", "5", url])
+        .args([
+            "-sL",
+            "--max-time",
+            "5",
+            "--max-filesize",
+            "10485760",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--url",
+            url,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -342,19 +454,41 @@ fn run_ws_server(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCo
     let Ok(listener) = TcpListener::bind(("127.0.0.1", BRIDGE_WS_PORT)) else {
         return;
     };
+    let active_conns = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
         let Ok(mut stream) = incoming else { continue };
+        // Enforce a hard cap on concurrent WebSocket connections/threads
+        let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+        if prev >= MAX_WS_CONNECTIONS {
+            active_conns.fetch_sub(1, Ordering::AcqRel);
+            let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+            continue;
+        }
+        let guard = WsConnGuard(Arc::clone(&active_conns));
         let st = Arc::clone(&state);
         let cm = Arc::clone(&cmds);
         thread::spawn(move || {
+            let _conn_guard = guard;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
             let mut req_buf = [0u8; 2048];
             let Ok(n) = stream.read(&mut req_buf) else {
                 return;
             };
             let req = String::from_utf8_lossy(&req_buf[..n]);
+            let origin = req.lines().find_map(|l| {
+                let low = l.to_ascii_lowercase();
+                if low.starts_with("origin:") {
+                    Some(l.split_once(':')?.1.trim().to_string())
+                } else {
+                    None
+                }
+            });
+            if !origin.as_deref().map(is_allowed_ws_origin).unwrap_or(false) {
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                return;
+            }
             let key = req.lines().find_map(|l| {
-                let low = l.to_lowercase();
+                let low = l.to_ascii_lowercase();
                 if low.starts_with("sec-websocket-key:") {
                     Some(l.split_once(':')?.1.trim().to_string())
                 } else {
@@ -434,7 +568,7 @@ fn run_ws_server(state: Arc<Mutex<BridgeSnapshot>>, cmds: Arc<Mutex<Vec<BridgeCo
                                         g.cover_url.clear();
                                         g.cover_bytes = None;
                                         g.cover_ver = g.cover_ver.wrapping_add(1);
-                                    } else if !cu.is_empty() && cu != g.cover_url {
+                                    } else if is_valid_cover_url(cu) && cu != g.cover_url {
                                         g.cover_url = cu.to_string();
                                         let url_owned = cu.to_string();
                                         let st_dl = Arc::clone(&st);
