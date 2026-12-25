@@ -672,14 +672,6 @@ fn execute_open_studio() {
         Some((app.hwnd_studio, x, y, pw, ph))
     });
     if let Some((h_studio, x, y, pw, ph)) = target {
-        let mat = look::apply_window_material(h_studio, &look::now(), studio_is_gpu);
-        APP.with(|cell| {
-            if let Ok(mut b) = cell.try_borrow_mut() {
-                if let Some(a) = b.as_mut() {
-                    a.studio_renderer.material_active = mat;
-                }
-            }
-        });
         unsafe {
             let _ = ShowWindow(h_studio, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             let _ = SetWindowPos(
@@ -689,11 +681,22 @@ fn execute_open_studio() {
                 y,
                 pw,
                 ph,
-                windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+                windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
             );
             let _ = windows::Win32::UI::WindowsAndMessaging::BringWindowToTop(h_studio);
             let _ = SetForegroundWindow(h_studio);
         }
+        // Apply DWM backdrop (Mica / Mica Alt / Acrylic / HyperGlass) AFTER the window is visible,
+        // otherwise Windows DWM drops DWMSBT_* when a hidden window is restored.
+        let mat = look::apply_window_material(h_studio, &look::now(), studio_is_gpu);
+        APP.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(a) = b.as_mut() {
+                    a.studio_renderer.material_active = mat;
+                }
+            }
+        });
     }
 }
 
