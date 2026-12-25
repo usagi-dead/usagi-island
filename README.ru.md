@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/usagi-island-256.png" alt="Иконка Usagi Island" width="88" height="88" />
-  <h3>Usagi Island</h3>
+  <h1>Usagi Island</h1>
   <p>Нативный Dynamic Island медиаплеер, аудиовизуализатор и VPN-виджет для Windows 11.</p>
   <p>
     <a href="https://github.com/usagi-dead/usagi-island/releases/latest"><img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Последний релиз" /></a>
