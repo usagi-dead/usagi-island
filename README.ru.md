@@ -1,27 +1,15 @@
-<p align="center">
-  <img src="assets/usagi-island-256.png" alt="Иконка Usagi Island" width="96" height="96" />
-</p>
-
-<h1 align="center">Usagi Island</h1>
-
-<p align="center">
-  <b>Нативный Dynamic Island медиаплеер, живой аудиовизуализатор и виджет WireGuard VPN для Windows 11.</b>
-</p>
-
-<p align="center">
-  <a href="https://github.com/usagi-dead/usagi-island/releases/latest">
-    <img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Последний релиз" />
-  </a>
-  <img src="https://img.shields.io/badge/OS-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
-  <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=black" alt="Написано на Rust" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/usagi-dead/usagi-island?style=flat-square&color=22c55e" alt="Лицензия MIT" />
-  </a>
-</p>
-
-<p align="center">
-  <a href="README.md">English</a> &nbsp;|&nbsp; <b>Русский</b>
-</p>
+<div align="center">
+  <img src="assets/usagi-island-256.png" alt="Иконка Usagi Island" width="88" height="88" />
+  <h3>Usagi Island</h3>
+  <p>Нативный Dynamic Island медиаплеер, аудиовизуализатор и VPN-виджет для Windows 11.</p>
+  <p>
+    <a href="https://github.com/usagi-dead/usagi-island/releases/latest"><img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Последний релиз" /></a>
+    <img src="https://img.shields.io/badge/OS-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
+    <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=black" alt="Написано на Rust" />
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/usagi-dead/usagi-island?style=flat-square&color=22c55e" alt="Лицензия MIT" /></a>
+  </p>
+  <p><a href="README.md">English</a> &nbsp;|&nbsp; <b>Русский</b></p>
+</div>
 
 ---
 

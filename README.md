@@ -1,27 +1,15 @@
-<p align="center">
-  <img src="assets/usagi-island-256.png" alt="Usagi Island Icon" width="96" height="96" />
-</p>
-
-<h1 align="center">Usagi Island</h1>
-
-<p align="center">
-  <b>A native GPU-accelerated Dynamic Island media player, live audio visualizer &amp; WireGuard VPN widget for Windows 11.</b>
-</p>
-
-<p align="center">
-  <a href="https://github.com/usagi-dead/usagi-island/releases/latest">
-    <img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Latest Release" />
-  </a>
-  <img src="https://img.shields.io/badge/OS-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
-  <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=black" alt="Built with Rust" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/usagi-dead/usagi-island?style=flat-square&color=22c55e" alt="MIT License" />
-  </a>
-</p>
-
-<p align="center">
-  <b>English</b> &nbsp;|&nbsp; <a href="README.ru.md">Русский</a>
-</p>
+<div align="center">
+  <img src="assets/usagi-island-256.png" alt="Usagi Island Icon" width="88" height="88" />
+  <h3>Usagi Island</h3>
+  <p>Native Dynamic Island media player, audio visualizer &amp; VPN widget for Windows 11.</p>
+  <p>
+    <a href="https://github.com/usagi-dead/usagi-island/releases/latest"><img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/OS-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
+    <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=black" alt="Built with Rust" />
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/usagi-dead/usagi-island?style=flat-square&color=22c55e" alt="MIT License" /></a>
+  </p>
+  <p><b>English</b> &nbsp;|&nbsp; <a href="README.ru.md">Русский</a></p>
+</div>
 
 ---
 
