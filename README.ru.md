@@ -1,10 +1,31 @@
-# Usagi Island
+<p align="center">
+  <img src="assets/usagi-island-256.png" alt="Иконка Usagi Island" width="96" height="96" />
+</p>
 
-> **Язык:** [English](README.md) | Русский
+<h1 align="center">Usagi Island</h1>
 
-**Usagi Island** — лёгкий нативный **Dynamic Island** медиаплеер, аудиовизуализатор в реальном времени и виджет WireGuard / WireSock VPN для **Windows 11**, написанный на **Rust** с аппаратным ускорением **Direct3D 11 + Direct2D + DirectComposition**.
+<p align="center">
+  <b>Нативный Dynamic Island медиаплеер, живой аудиовизуализатор и виджет WireGuard VPN для Windows 11.</b>
+</p>
 
-Никакого Electron и WebView — один автономный `.exe`, потребляющий ~0.1% CPU в покое с плавной пружинной физикой 120 FPS.
+<p align="center">
+  <a href="https://github.com/usagi-dead/usagi-island/releases/latest">
+    <img src="https://img.shields.io/github/v/release/usagi-dead/usagi-island?style=flat-square&color=ef4444" alt="Последний релиз" />
+  </a>
+  <img src="https://img.shields.io/badge/OS-Windows%2011-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&logo=rust&logoColor=black" alt="Написано на Rust" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/usagi-dead/usagi-island?style=flat-square&color=22c55e" alt="Лицензия MIT" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> &nbsp;|&nbsp; <b>Русский</b>
+</p>
+
+---
+
+**Usagi Island** написан на нативном **Rust** с аппаратным ускорением **Direct3D 11 + Direct2D + DirectComposition**. Никакого Electron и WebView — один автономный `.exe`, потребляющий ~0.1% CPU в покое с плавной пружинной физикой 120 FPS.
 
 <p align="center">
   <img src="assets/preview.webp" alt="Демонстрация Usagi Island" width="100%" />
