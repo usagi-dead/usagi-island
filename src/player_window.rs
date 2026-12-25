@@ -23,9 +23,9 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::anim::{MarqueeState, Spring};
 use crate::config::{
-    AppConfig, FsVisPlacement, FullscreenLayout, PopupAnimDir, PopupLayout, PopupVisPlacement,
-    VisualStyle, VisualizerMode,
+    AppConfig, FsVisPlacement, FullscreenLayout, PopupAnimDir, PopupVisPlacement, VisualizerMode,
 };
+use crate::look::{self, tr};
 use crate::media::MediaState;
 use crate::render::{
     color, draw_rounded_bitmap, draw_visualizer, draw_visualizer_around_rect, lerp, rect_contains,
@@ -37,7 +37,7 @@ pub const POPUP_WIN_DIP_W: i32 = 344;
 pub const POPUP_WIN_DIP_H: i32 = 556;
 
 pub fn popup_dip_height(cfg: &AppConfig, session_count: usize, has_vol: bool) -> i32 {
-    let mut h = 532;
+    let mut h = if cfg.popup_fluent_card { 532 } else { 504 };
     if cfg.popup_volume_style == crate::config::PopupVolumeStyle::BarBottom && has_vol {
         h += 28;
     }
@@ -1125,7 +1125,13 @@ impl ExpandedPlayerRenderer {
         let card_h = (card_rect.bottom - card_rect.top).max(40.0);
         // True concentric outer corner radius: inner (14px) + equal outer padding (16px) = 30px!
         let card_radius = if is_fs { 0.0 } else { 30.0 };
-        let is_light = cfg.light_theme;
+        let lk = look::now();
+        let is_black = cfg.theme == crate::config::AppTheme::Black || (lk.from_host && lk.theme.is_black());
+        let is_light = if lk.from_host {
+            lk.theme.is_light()
+        } else {
+            cfg.theme == crate::config::AppTheme::Light || cfg.light_theme
+        };
         let fg_rgb = if is_light { [0.08, 0.08, 0.10] } else { [1.0, 1.0, 1.0] };
         let fg_muted = if is_light { [0.38, 0.40, 0.46] } else { [0.68, 0.71, 0.78] };
         unsafe {
@@ -1177,7 +1183,9 @@ impl ExpandedPlayerRenderer {
             } else {
                 0.97
             };
-            let base_bg = if is_light {
+            let base_bg = if is_black {
+                color(0.0, 0.0, 0.0, (if is_fs { 1.0 } else { 0.98 }) * alpha)
+            } else if is_light {
                 color(
                     0.968,
                     0.968,
@@ -1775,7 +1783,7 @@ impl ExpandedPlayerRenderer {
                 let artist_txt = if media.has_session && !media.artist.is_empty() {
                     media.artist.as_str()
                 } else {
-                    "Нет активного медиа"
+                    tr("Нет активного медиа", "No active media")
                 };
 
                 let text_max_r = fs_r.left - 10.0;
@@ -3296,7 +3304,7 @@ impl ExpandedPlayerRenderer {
                         media.artist.clone()
                     }
                 } else {
-                    "Нет активного медиа".to_string()
+                    tr("Нет активного медиа", "No active media").to_string()
                 };
 
                 if let Ok(tb) = rt.CreateSolidColorBrush(

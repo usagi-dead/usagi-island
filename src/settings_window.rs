@@ -1,4 +1,4 @@
-use windows::core::{w, Result};
+use windows::core::{w, PCWSTR, Result};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -11,11 +11,12 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    AnchorEdge, AnimationProfile, AppConfig, CapsuleLayout, FsCoverStyle, FsVisPlacement,
-    FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement,
+    AnchorEdge, AnimationProfile, AppConfig, AppMaterial, AppTheme, CapsuleLayout, FsCoverStyle,
+    FsVisPlacement, FullscreenLayout, PopupAnimDir, PopupLayout, PopupPlacement, PopupVisPlacement,
     PopupVolumeStyle, PositionMode, ProgressBarStyle, TaskbarVisPlacement, VinylMode,
     VisDirection, VisFreqPreset, VisualStyle, VisualizerMode, VpnBadgeStyle, VpnSplitMode,
 };
+use crate::look::{self, tr, Material};
 use crate::render::{color, rect_contains, LayeredSurface};
 use crate::updater::UpdateStatus;
 
@@ -119,7 +120,8 @@ pub enum StudioControl {
     ToggleCoverClickPause,
     ToggleWheelSwitch,
     ToggleHideNoMedia,
-    ToggleLightTheme,
+    SetTheme(AppTheme),
+    SetMaterial(AppMaterial),
     ToggleFsBlur,
     ToggleFsVinylRetractOnPause,
     ToggleMiniLikeAlwaysVisible,
@@ -176,6 +178,9 @@ pub struct SettingsStudioRenderer {
     pub last_open_select: Option<usize>,
     pub tab_anim: f32,
     pub last_tab: usize,
+    applied_font: String,
+    applied_pct: i32,
+    pub material_active: bool,
 }
 
 impl SettingsStudioRenderer {
@@ -283,7 +288,61 @@ impl SettingsStudioRenderer {
             last_open_select: None,
             tab_anim: 1.0,
             last_tab: 0,
+            applied_font: "Segoe UI Variable Display".into(),
+            applied_pct: 100,
+            material_active: false,
         })
+    }
+
+    fn sync_typography(&mut self, font: &str, pct: i32) {
+        if self.applied_font == font && self.applied_pct == pct {
+            return;
+        }
+        let k = (pct as f32 / 100.0).clamp(0.82, 1.25);
+        let wide: Vec<u16> = font.encode_utf16().chain(std::iter::once(0)).collect();
+        let fam = PCWSTR(wide.as_ptr());
+        let mk = |sz: f32, wgt, aln, ell| self.surface.make_text_format(fam, sz * k, wgt, aln, ell);
+        if let (
+            Ok(brand_fmt),
+            Ok(sub_fmt),
+            Ok(nav_fmt),
+            Ok(h1_fmt),
+            Ok(sec_fmt),
+            Ok(lbl_fmt),
+            Ok(desc_fmt),
+            Ok(val_fmt),
+            Ok(chip_fmt),
+        ) = (
+            mk(18.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(13.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(22.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(13.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true),
+            mk(11.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false),
+            mk(12.0, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_TRAILING, true),
+            mk(12.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, true),
+        ) {
+            unsafe {
+                let _ = desc_fmt.SetWordWrapping(
+                    windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP,
+                );
+                let _ = desc_fmt.SetParagraphAlignment(
+                    windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                );
+            }
+            self.brand_fmt = brand_fmt;
+            self.sub_fmt = sub_fmt;
+            self.nav_fmt = nav_fmt;
+            self.h1_fmt = h1_fmt;
+            self.sec_fmt = sec_fmt;
+            self.lbl_fmt = lbl_fmt;
+            self.desc_fmt = desc_fmt;
+            self.val_fmt = val_fmt;
+            self.chip_fmt = chip_fmt;
+            self.applied_font = font.to_string();
+            self.applied_pct = pct;
+        }
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Option<StudioControl> {
@@ -332,19 +391,90 @@ impl SettingsStudioRenderer {
         }
         let dd_ease = 1.0 - (1.0 - self.dropdown_anim).powi(3);
 
+        let lk = look::now();
+        self.sync_typography(&lk.font, lk.text_percent);
+
         let is_hov = |rc: D2D_RECT_F| -> bool {
             cursor
                 .map(|(x, y)| rect_contains(rc, x, y))
                 .unwrap_or(false)
         };
-        let acc = [0.92f32, 0.36, 0.36];
+        let acc = if lk.from_host {
+            lk.accent.rgb_f32()
+        } else {
+            [0.92f32, 0.36, 0.36]
+        };
 
         unsafe {
             let rt = &self.surface.rt;
             rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
-            let lt = cfg.light_theme;
-            // Outer window background (WinUI 3 Light #F3F3F3 or RustyFiles Dark #282828)
+            let lt = if lk.from_host {
+                lk.theme.is_light()
+            } else {
+                cfg.theme == AppTheme::Light || cfg.light_theme
+            };
+            let is_black = if lk.from_host {
+                lk.theme.is_black()
+            } else {
+                cfg.theme == AppTheme::Black
+            };
+            let translucent = self.material_active && lk.from_host && !is_black && lk.material != Material::Solid;
+
+            // Unified semantic palette for all buttons, toggles, sliders, and icons across Light / Dark / Black / HyperGlass
+            let btn_bg = if translucent {
+                if lt {
+                    color(1.0, 1.0, 1.0, 0.42)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.08)
+                }
+            } else if is_black {
+                color(0.11, 0.11, 0.12, 1.0)
+            } else if lt {
+                color(0.955, 0.957, 0.968, 1.0)
+            } else {
+                color(0.2275, 0.2275, 0.235, 1.0)
+            };
+            let btn_hov = if translucent {
+                if lt {
+                    color(1.0, 1.0, 1.0, 0.62)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.14)
+                }
+            } else if is_black {
+                color(0.16, 0.16, 0.18, 1.0)
+            } else if lt {
+                color(0.905, 0.910, 0.930, 1.0)
+            } else {
+                color(0.275, 0.275, 0.290, 1.0)
+            };
+            let btn_br = if lt {
+                color(0.0, 0.0, 0.0, 0.13)
+            } else {
+                color(1.0, 1.0, 1.0, 0.10)
+            };
+            let btn_fg = if lt {
+                color(0.09, 0.09, 0.11, 0.95)
+            } else {
+                color(0.92, 0.94, 0.98, 0.94)
+            };
+            let icon_muted = if lt {
+                color(0.32, 0.34, 0.40, 0.78)
+            } else {
+                color(0.68, 0.70, 0.76, 0.70)
+            };
+            let icon_hov = if lt {
+                color(0.08, 0.08, 0.10, 0.96)
+            } else {
+                color(1.0, 1.0, 1.0, 0.95)
+            };
+            let scrollbar_col = if lt {
+                color(0.0, 0.0, 0.0, 0.22)
+            } else {
+                color(1.0, 1.0, 1.0, 0.22)
+            };
+
+            // Outer window background (follows RustyFiles look.json + HyperGlass/Mica/Acrylic wash, or standalone WinUI 3)
             let win_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -355,7 +485,24 @@ impl SettingsStudioRenderer {
                 radiusX: 10.0,
                 radiusY: 10.0,
             };
-            let win_bg_col = if lt {
+            let win_bg_col = if is_black {
+                color(0.0, 0.0, 0.0, 1.0)
+            } else if lk.from_host {
+                if translucent {
+                    let a = if lk.material == Material::Glass {
+                        (lk.surface_wash * 0.48).clamp(0.08, 0.28)
+                    } else {
+                        lk.window.alpha.clamp(0.18, 0.55)
+                    };
+                    let mut c = lk.window.d2d();
+                    c.a = a;
+                    c
+                } else {
+                    let mut c = lk.window.d2d();
+                    c.a = 1.0;
+                    c
+                }
+            } else if lt {
                 color(0.953, 0.953, 0.961, 1.0)
             } else {
                 color(0.1569, 0.1569, 0.1569, 1.0)
@@ -366,27 +513,79 @@ impl SettingsStudioRenderer {
 
             // WinUI 3 / RustyFiles NavigationView sidebar
             let side_w = 214.0f32;
-            let side_bg_col = if lt {
+            let side_bg_col = if is_black {
+                color(0.03, 0.03, 0.03, 1.0)
+            } else if lk.from_host {
+                if translucent {
+                    lk.sidebar.d2d()
+                } else {
+                    let mut c = lk.sidebar.d2d();
+                    if c.a < 0.05 {
+                        c = if lt {
+                            color(0.918, 0.918, 0.928, 1.0)
+                        } else {
+                            color(0.1255, 0.1255, 0.1255, 1.0)
+                        };
+                    } else {
+                        c.a = 1.0;
+                    }
+                    c
+                }
+            } else if lt {
                 color(0.918, 0.918, 0.928, 1.0)
             } else {
                 color(0.1255, 0.1255, 0.1255, 1.0)
             };
-            if let Ok(sb) = rt.CreateSolidColorBrush(&side_bg_col, None) {
-                rt.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: 1.0,
-                            top: 1.0,
-                            right: side_w,
-                            bottom: dip_h - 1.0,
+            if side_bg_col.a > 0.01 {
+                if let Ok(sb) = rt.CreateSolidColorBrush(&side_bg_col, None) {
+                    rt.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 1.0,
+                                top: 1.0,
+                                right: side_w,
+                                bottom: dip_h - 1.0,
+                            },
+                            radiusX: 9.0,
+                            radiusY: 9.0,
                         },
-                        radiusX: 9.0,
-                        radiusY: 9.0,
-                    },
-                    &sb,
-                );
+                        &sb,
+                    );
+                }
             }
-            if let Ok(div) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.06), None) {
+            if translucent {
+                let mut content_c = lk.content.d2d();
+                if lk.material == Material::Glass {
+                    content_c.a = (lk.surface_wash * 0.52).clamp(0.10, 0.28);
+                } else {
+                    content_c.a = content_c.a.min(0.45);
+                }
+                if content_c.a > 0.01 {
+                    if let Ok(cb) = rt.CreateSolidColorBrush(&content_c, None) {
+                        rt.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: side_w,
+                                    top: 1.0,
+                                    right: dip_w - 1.0,
+                                    bottom: dip_h - 1.0,
+                                },
+                                radiusX: 9.0,
+                                radiusY: 9.0,
+                            },
+                            &cb,
+                        );
+                    }
+                }
+            }
+            let div_col = if lk.from_host {
+                lk.divider.d2d()
+            } else if lt {
+                color(0.0, 0.0, 0.0, 0.08)
+            } else {
+                color(1.0, 1.0, 1.0, 0.06)
+            };
+            if let Ok(div) = rt.CreateSolidColorBrush(&div_col, None) {
                 rt.DrawLine(
                     D2D_POINT_2F { x: side_w, y: 1.0 },
                     D2D_POINT_2F {
@@ -410,13 +609,15 @@ impl SettingsStudioRenderer {
             ));
 
             // Sidebar Header
-            let h_fg = if lt {
+            let h_fg = if lk.from_host {
+                lk.text.d2d()
+            } else if lt {
                 color(0.09, 0.09, 0.11, 0.96)
             } else {
                 color(0.98, 0.99, 1.0, 0.98)
             };
             if let Ok(tb) = rt.CreateSolidColorBrush(&h_fg, None) {
-                let w_str: Vec<u16> = "Настройки".encode_utf16().collect();
+                let w_str: Vec<u16> = tr("Настройки", "Settings").encode_utf16().collect();
                 rt.DrawText(
                     &w_str,
                     &self.brand_fmt,
@@ -521,7 +722,7 @@ impl SettingsStudioRenderer {
                 );
             }
             let stext = if self.search_query.is_empty() {
-                "Поиск настроек...".to_string()
+                tr("Поиск настроек...", "Search settings...").to_string()
             } else if self.search_focused {
                 format!("{}|", self.search_query)
             } else {
@@ -530,6 +731,8 @@ impl SettingsStudioRenderer {
             if let Ok(stb) = rt.CreateSolidColorBrush(
                 &if self.search_query.is_empty() {
                     color(0.55, 0.58, 0.65, 0.80)
+                } else if lt {
+                    color(0.09, 0.09, 0.11, 0.96)
                 } else {
                     color(0.95, 0.96, 0.98, 0.96)
                 },
@@ -581,13 +784,13 @@ impl SettingsStudioRenderer {
 
             // 7 clean RustyFiles tabs
             let tabs = [
-                "Мини-плеер",
-                "Большой плеер",
-                "Полный экран",
-                "Звук и Анимация",
+                tr("Мини-плеер", "Mini-Player"),
+                tr("Большой плеер", "Expanded Player"),
+                tr("Полный экран", "Fullscreen"),
+                tr("Звук и Анимация", "Audio & Animation"),
                 "VPN",
-                "Сочетания клавиш",
-                "Система и Экран",
+                tr("Сочетания клавиш", "Keybindings"),
+                tr("Система и Экран", "System & Display"),
             ];
             for (idx, t_name) in tabs.iter().enumerate() {
                 let ty = 104.0 + idx as f32 * 38.0;
@@ -682,26 +885,49 @@ impl SettingsStudioRenderer {
                 right: side_w - 12.0,
                 bottom: dip_h - 90.0,
             };
-            let (upd_label, upd_accent) = match update_state {
-                UpdateStatus::Idle => ("Проверить обновления".to_string(), false),
-                UpdateStatus::Checking => ("Проверка...".to_string(), false),
-                UpdateStatus::UpToDate => (
-                    format!("Актуальная v{}", crate::updater::CURRENT_VERSION),
+            let managed_rf = look::is_managed_by_rustyfiles();
+            let (upd_label, upd_accent) = if managed_rf {
+                (
+                    tr("Через RustyFiles", "Managed by RustyFiles").to_string(),
                     false,
-                ),
-                UpdateStatus::Available { version, .. } => {
-                    (format!("Обновить до v{}", version), true)
+                )
+            } else {
+                match update_state {
+                    UpdateStatus::Idle => (
+                        tr("Проверить обновления", "Check for updates").to_string(),
+                        false,
+                    ),
+                    UpdateStatus::Checking => {
+                        (tr("Проверка...", "Checking...").to_string(), false)
+                    }
+                    UpdateStatus::UpToDate => (
+                        format!(
+                            "{} v{}",
+                            tr("Актуальная", "Up to date"),
+                            crate::updater::CURRENT_VERSION
+                        ),
+                        false,
+                    ),
+                    UpdateStatus::Available { version, .. } => (
+                        format!("{} v{}", tr("Обновить до", "Update to"), version),
+                        true,
+                    ),
+                    UpdateStatus::Downloading => {
+                        (tr("Загрузка...", "Downloading...").to_string(), true)
+                    }
+                    UpdateStatus::Error(_) => (
+                        tr("Ошибка обновления", "Update check failed").to_string(),
+                        false,
+                    ),
                 }
-                UpdateStatus::Downloading => ("Загрузка...".to_string(), true),
-                UpdateStatus::Error(_) => ("Ошибка обновления".to_string(), false),
             };
             if let Ok(ub) = rt.CreateSolidColorBrush(
                 &if upd_accent {
                     color(acc[0], acc[1], acc[2], if is_hov(upd_rc) { 0.34 } else { 0.24 })
                 } else if is_hov(upd_rc) {
-                    color(1.0, 1.0, 1.0, 0.09)
+                    btn_hov
                 } else {
-                    color(1.0, 1.0, 1.0, 0.045)
+                    btn_bg
                 },
                 None,
             ) {
@@ -718,7 +944,7 @@ impl SettingsStudioRenderer {
                 &if upd_accent {
                     color(acc[0], acc[1], acc[2], 0.72)
                 } else {
-                    color(1.0, 1.0, 1.0, 0.08)
+                    btn_br
                 },
                 None,
             ) {
@@ -733,14 +959,7 @@ impl SettingsStudioRenderer {
                     None,
                 );
             }
-            if let Ok(ufg) = rt.CreateSolidColorBrush(
-                &if lt {
-                    color(0.10, 0.10, 0.12, 0.94)
-                } else {
-                    color(0.92, 0.94, 0.98, 0.94)
-                },
-                None,
-            ) {
+            if let Ok(ufg) = rt.CreateSolidColorBrush(&btn_fg, None) {
                 let uw: Vec<u16> = upd_label.encode_utf16().collect();
                 rt.DrawText(
                     &uw,
@@ -751,29 +970,15 @@ impl SettingsStudioRenderer {
                     Default::default(),
                 );
             }
-            self.controls
-                .push((upd_rc, StudioControl::CheckOrInstallUpdate));
+            if !managed_rf {
+                self.controls
+                    .push((upd_rc, StudioControl::CheckOrInstallUpdate));
+            }
 
-            let sbtn_bg = if lt {
-                color(1.0, 1.0, 1.0, 0.96)
-            } else {
-                color(1.0, 1.0, 1.0, 0.045)
-            };
-            let sbtn_hov = if lt {
-                color(0.94, 0.94, 0.96, 1.0)
-            } else {
-                color(1.0, 1.0, 1.0, 0.09)
-            };
-            let sbtn_br = if lt {
-                color(0.0, 0.0, 0.0, 0.12)
-            } else {
-                color(1.0, 1.0, 1.0, 0.08)
-            };
-            let sbtn_fg = if lt {
-                color(0.10, 0.10, 0.12, 0.94)
-            } else {
-                color(0.84, 0.87, 0.93, 0.90)
-            };
+            let sbtn_bg = btn_bg;
+            let sbtn_hov = btn_hov;
+            let sbtn_br = btn_br;
+            let sbtn_fg = btn_fg;
 
             let json_rc = D2D_RECT_F {
                 left: 12.0,
@@ -807,7 +1012,9 @@ impl SettingsStudioRenderer {
                 );
             }
             if let Ok(jfg) = rt.CreateSolidColorBrush(&sbtn_fg, None) {
-                let jw: Vec<u16> = "Открыть config.json".encode_utf16().collect();
+                let jw: Vec<u16> = tr("Открыть config.json", "Open config.json")
+                    .encode_utf16()
+                    .collect();
                 rt.DrawText(
                     &jw,
                     &self.chip_fmt,
@@ -834,8 +1041,8 @@ impl SettingsStudioRenderer {
                 bottom: json_rc.top - 6.0,
             };
             for (rc, lbl, ctrl) in [
-                (exp_rc, "Экспорт", StudioControl::ExportConfig),
-                (imp_rc, "Импорт", StudioControl::ImportConfig),
+                (exp_rc, tr("Экспорт", "Export"), StudioControl::ExportConfig),
+                (imp_rc, tr("Импорт", "Import"), StudioControl::ImportConfig),
             ] {
                 if let Ok(eb) = rt.CreateSolidColorBrush(
                     &if is_hov(rc) { sbtn_hov } else { sbtn_bg },
@@ -975,7 +1182,19 @@ impl SettingsStudioRenderer {
 
             let card_bg_b = rt
                 .CreateSolidColorBrush(
-                    &if lt {
+                    &if is_black {
+                        color(0.07, 0.07, 0.07, 0.99 * tab_ease)
+                    } else if translucent {
+                        if lt {
+                            color(1.0, 1.0, 1.0, 0.44 * tab_ease)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.065 * tab_ease)
+                        }
+                    } else if lk.from_host {
+                        let mut c = lk.card.d2d();
+                        c.a = 0.99 * tab_ease;
+                        c
+                    } else if lt {
                         color(1.0, 1.0, 1.0, 0.99 * tab_ease)
                     } else {
                         color(0.2000, 0.2000, 0.2000, 0.99 * tab_ease)
@@ -985,7 +1204,15 @@ impl SettingsStudioRenderer {
                 .ok();
             let card_hov_b = rt
                 .CreateSolidColorBrush(
-                    &if lt {
+                    &if is_black {
+                        color(0.11, 0.11, 0.11, 0.99 * tab_ease)
+                    } else if translucent {
+                        if lt {
+                            color(1.0, 1.0, 1.0, 0.58 * tab_ease)
+                        } else {
+                            color(1.0, 1.0, 1.0, 0.105 * tab_ease)
+                        }
+                    } else if lt {
                         color(0.93, 0.93, 0.95, 0.99 * tab_ease)
                     } else {
                         color(0.2275, 0.2275, 0.2275, 0.99 * tab_ease)
@@ -995,7 +1222,9 @@ impl SettingsStudioRenderer {
                 .ok();
             let card_br_b = rt
                 .CreateSolidColorBrush(
-                    &if lt {
+                    &if lk.from_host {
+                        lk.border.d2d_with_alpha(tab_ease)
+                    } else if lt {
                         color(0.0, 0.0, 0.0, 0.08 * tab_ease)
                     } else {
                         color(1.0, 1.0, 1.0, 0.07 * tab_ease)
@@ -1005,7 +1234,9 @@ impl SettingsStudioRenderer {
                 .ok();
             let title_b = rt
                 .CreateSolidColorBrush(
-                    &if lt {
+                    &if lk.from_host {
+                        lk.text.d2d_with_alpha(tab_ease)
+                    } else if lt {
                         color(0.09, 0.09, 0.11, 0.96 * tab_ease)
                     } else {
                         color(0.95, 0.96, 0.98, 0.96 * tab_ease)
@@ -1015,7 +1246,9 @@ impl SettingsStudioRenderer {
                 .ok();
             let desc_b = rt
                 .CreateSolidColorBrush(
-                    &if lt {
+                    &if lk.from_host {
+                        lk.text_secondary.d2d_with_alpha(tab_ease)
+                    } else if lt {
                         color(0.36, 0.38, 0.44, 0.92 * tab_ease)
                     } else {
                         color(0.64, 0.67, 0.73, 0.88 * tab_ease)
@@ -1187,9 +1420,13 @@ impl SettingsStudioRenderer {
                             Default::default(),
                             Default::default(),
                         );
-                        let st_w: Vec<u16> = (if active { "Вкл." } else { "Выкл." })
-                            .encode_utf16()
-                            .collect();
+                        let st_w: Vec<u16> = (if active {
+                            tr("Вкл.", "On")
+                        } else {
+                            tr("Выкл.", "Off")
+                        })
+                        .encode_utf16()
+                        .collect();
                         rt.DrawText(
                             &st_w,
                             &self.val_fmt,
@@ -1204,7 +1441,7 @@ impl SettingsStudioRenderer {
                             Default::default(),
                         );
                     }
-                    // Animated WinUI 3 ToggleSwitch (smooth track fill + sliding knob)
+                    // Animated WinUI 3 ToggleSwitch (smooth track fill + sliding knob, crisp in Light/Dark/Black)
                     if anim_t > 0.01 {
                         if let Ok(on_b) = rt.CreateSolidColorBrush(
                             &color(acc[0], acc[1], acc[2], anim_t * 0.96),
@@ -1214,21 +1451,40 @@ impl SettingsStudioRenderer {
                         }
                     }
                     if anim_t < 0.99 {
-                        if let Ok(off_br) = rt.CreateSolidColorBrush(
-                            &color(1.0, 1.0, 1.0, (1.0 - anim_t) * 0.48),
-                            None,
-                        ) {
-                            rt.DrawRoundedRectangle(&sw_rc, &off_br, 1.2, None);
+                        let off_fill = if lt {
+                            color(0.0, 0.0, 0.0, (1.0 - anim_t) * 0.05)
+                        } else {
+                            color(1.0, 1.0, 1.0, (1.0 - anim_t) * 0.04)
+                        };
+                        if let Ok(of_b) = rt.CreateSolidColorBrush(&off_fill, None) {
+                            rt.FillRoundedRectangle(&sw_rc, &of_b);
+                        }
+                        let off_rim = if lt {
+                            color(0.0, 0.0, 0.0, (1.0 - anim_t) * 0.42)
+                        } else {
+                            color(1.0, 1.0, 1.0, (1.0 - anim_t) * 0.48)
+                        };
+                        if let Ok(off_br) = rt.CreateSolidColorBrush(&off_rim, None) {
+                            rt.DrawRoundedRectangle(&sw_rc, &off_br, 1.25, None);
                         }
                     }
                     let kx = (sw_l + 10.0) + ((sw_r - 10.0) - (sw_l + 10.0)) * anim_t;
                     let kr = 5.5 + 0.5 * anim_t;
-                    let kc = color(
-                        0.78 + (0.08 - 0.78) * anim_t,
-                        0.80 + (0.08 - 0.80) * anim_t,
-                        0.86 + (0.10 - 0.86) * anim_t,
-                        0.92 + 0.04 * anim_t,
-                    );
+                    let kc = if lt {
+                        color(
+                            0.36 + (1.0 - 0.36) * anim_t,
+                            0.38 + (1.0 - 0.38) * anim_t,
+                            0.44 + (1.0 - 0.44) * anim_t,
+                            0.90 + 0.10 * anim_t,
+                        )
+                    } else {
+                        color(
+                            0.78 + (0.08 - 0.78) * anim_t,
+                            0.80 + (0.08 - 0.80) * anim_t,
+                            0.86 + (0.10 - 0.86) * anim_t,
+                            0.92 + 0.04 * anim_t,
+                        )
+                    };
                     if let Ok(kn) = rt.CreateSolidColorBrush(&kc, None) {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
@@ -1251,7 +1507,11 @@ impl SettingsStudioRenderer {
                                     ratio: f32,
                                     sid: SliderId,
                                     ctrls: &mut Vec<(D2D_RECT_F, StudioControl)>| {
-                let extra_h = if desc.chars().count() > 88 { 16.0f32 } else { 0.0 };
+                if !matches_search(title, desc) {
+                    return;
+                }
+                let desc_h = measure_desc_h(desc, (pw - 100.0).max(80.0));
+                let extra_h = (desc_h - 17.0).max(0.0);
                 let h = 68.0f32 + extra_h;
                 let rc = D2D_RECT_F {
                     left: px,
@@ -1340,7 +1600,7 @@ impl SettingsStudioRenderer {
                     };
                     let rhov = is_hov(rst_rc);
                     if rhov {
-                        if let Ok(rb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.10), None) {
+                        if let Ok(rb) = rt.CreateSolidColorBrush(&btn_hov, None) {
                             rt.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT { rect: rst_rc, radiusX: 4.0, radiusY: 4.0 },
                                 &rb,
@@ -1348,7 +1608,7 @@ impl SettingsStudioRenderer {
                         }
                     }
                     if let Ok(rfg) = rt.CreateSolidColorBrush(
-                        &if rhov { color(1.0, 1.0, 1.0, 0.95) } else { color(0.68, 0.70, 0.76, 0.65) },
+                        &if rhov { icon_hov } else { icon_muted },
                         None,
                     ) {
                         let rw: Vec<u16> = "↺".encode_utf16().collect();
@@ -1397,21 +1657,27 @@ impl SettingsStudioRenderer {
                             );
                         }
                     }
-                    // Chunky white macOS Control Center pill thumb
-                    if let Ok(wt) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.98), None) {
-                        rt.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: kx - 8.5,
-                                    top: ty - 3.2,
-                                    right: kx + 8.5,
-                                    bottom: ty + 7.7,
-                                },
-                                radiusX: 5.4,
-                                radiusY: 5.4,
-                            },
-                            &wt,
-                        );
+                    // Chunky macOS Control Center pill thumb (with crisp border in Light theme so it never blends into white!)
+                    let thumb_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: kx - 8.5,
+                            top: ty - 3.2,
+                            right: kx + 8.5,
+                            bottom: ty + 7.7,
+                        },
+                        radiusX: 5.4,
+                        radiusY: 5.4,
+                    };
+                    if let Ok(wt) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.99), None) {
+                        rt.FillRoundedRectangle(&thumb_rr, &wt);
+                    }
+                    let thumb_rim_col = if lt {
+                        color(0.0, 0.0, 0.0, 0.30)
+                    } else {
+                        color(0.0, 0.0, 0.0, 0.22)
+                    };
+                    if let Ok(trb) = rt.CreateSolidColorBrush(&thumb_rim_col, None) {
+                        rt.DrawRoundedRectangle(&thumb_rr, &trb, 1.15, None);
                     }
                     ctrls.push((hit, StudioControl::Slider(sid, trc)));
                 }
@@ -1510,17 +1776,7 @@ impl SettingsStudioRenderer {
                     }
                     let chov = is_hov(combo_rc) || open_sel == Some(id);
                     if let Ok(cb) = rt.CreateSolidColorBrush(
-                        &if lt {
-                            if chov {
-                                color(0.91, 0.91, 0.94, 0.99)
-                            } else {
-                                color(0.96, 0.96, 0.98, 0.99)
-                            }
-                        } else if chov {
-                            color(0.22, 0.22, 0.24, 0.99)
-                        } else {
-                            color(0.2275, 0.2275, 0.2275, 0.99)
-                        },
+                        &if chov { btn_hov } else { btn_bg },
                         None,
                     ) {
                         rt.FillRoundedRectangle(
@@ -1602,15 +1858,7 @@ impl SettingsStudioRenderer {
                 match cur_tab {
                 0 => {
                     // ==================== TAB 0: МИНИ-ПЛЕЕР ====================
-                    draw_sec(&mut y, "Оформление и тема");
-                    draw_toggle_card(
-                        &mut y,
-                        "Светлая тема интерфейса",
-                        "Переключает палитру капсулы и поп-апа между тёмной (#1C1C1E) и светлой (#F5F5F7)",
-                        cfg.light_theme,
-                        StudioControl::ToggleLightTheme,
-                        &mut self.controls,
-                    );
+                    draw_sec(&mut y, tr("Стиль мини-плеера", "Mini-Player Style"));
                     let preset_items: Vec<(&'static str, bool, StudioControl)> = VisualStyle::ALL
                         .iter()
                         .copied()
@@ -1619,50 +1867,68 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         1,
-                        "Визуальный пресет",
-                        "Готовый стиль капсулы мини-плеера и материалов",
+                        tr("Визуальный пресет", "Visual preset"),
+                        tr(
+                            "Готовый стиль капсулы мини-плеера и материалов",
+                            "Ready-made capsule and material style for the mini-player",
+                        ),
                         cfg.style.label(),
                         preset_items,
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Поведение мини-бара");
+                    draw_sec(&mut y, tr("Поведение мини-бара", "Mini-Player Behavior"));
                     draw_toggle_card(
                         &mut y,
-                        "Кнопки управления при наведении",
-                        "Скрывает кнопки паузы и переключения, показывая их только при наведении мыши",
+                        tr("Кнопки управления при наведении", "Show controls on hover"),
+                        tr(
+                            "Скрывает кнопки паузы и переключения, показывая их только при наведении мыши",
+                            "Hides playback buttons until you hover over the mini-player",
+                        ),
                         cfg.hover_controls,
                         StudioControl::ToggleHoverControls,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Пауза по клику на обложку",
-                        "Клик по миниатюре обложки в мини-баре ставит трек на паузу вместо открытия поп-апа",
+                        tr("Пауза по клику на обложку", "Click cover art to play/pause"),
+                        tr(
+                            "Клик по миниатюре обложки в мини-баре ставит трек на паузу вместо открытия поп-апа",
+                            "Clicking the cover thumbnail toggles playback instead of opening the popup player",
+                        ),
                         cfg.cover_click_play_pause,
                         StudioControl::ToggleCoverClickPause,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Переключение треков колёсиком",
-                        "Прокрутка колёсика мыши над мини-баром переключает предыдущий / следующий трек",
+                        tr("Переключение треков колёсиком", "Switch tracks with mouse wheel"),
+                        tr(
+                            "Прокрутка колёсика мыши над мини-баром переключает предыдущий / следующий трек",
+                            "Scrolling the mouse wheel over the mini-player switches to the previous or next track",
+                        ),
                         cfg.wheel_switch_track,
                         StudioControl::ToggleWheelSwitch,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Скрывать плеер без медиа",
-                        "Автоматически прячет мини-плеер, когда музыка не играет (кнопка VPN остаётся)",
+                        tr("Скрывать плеер без медиа", "Hide player when idle"),
+                        tr(
+                            "Автоматически прячет мини-плеер, когда музыка не играет (кнопка VPN остаётся)",
+                            "Automatically hides the media capsule when no session is active (VPN pill stays visible)",
+                        ),
                         cfg.hide_when_no_media,
                         StudioControl::ToggleHideNoMedia,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Динамический цвет под обложку",
-                        "Подстраивает акцентный цвет и мягкую подсветку под обложку текущего трека",
+                        tr("Динамический цвет под обложку", "Dynamic cover accent tint"),
+                        tr(
+                            "Подстраивает акцентный цвет и мягкую подсветку под обложку текущего трека",
+                            "Adapts the accent color and ambient glow to the current track's cover art",
+                        ),
                         cfg.dynamic_cover_tint,
                         StudioControl::ToggleCoverTint,
                         &mut self.controls,
@@ -1670,8 +1936,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         120,
-                        "Стиль полосы прогресса",
-                        "Вариант отображения прогресса трека в мини-плеере",
+                        tr("Стиль полосы прогресса", "Progress bar style"),
+                        tr(
+                            "Вариант отображения прогресса трека в мини-плеере",
+                            "How track playback progress is displayed on the mini-player",
+                        ),
                         cfg.progress_bar_style.label(),
                         ProgressBarStyle::ALL
                             .iter()
@@ -1687,8 +1956,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Вращающийся винил",
-                        "Отображает обложку в мини-плеере как круглую вращающуюся пластинку",
+                        tr("Вращающийся винил", "Spinning vinyl cover"),
+                        tr(
+                            "Отображает обложку в мини-плеере как круглую вращающуюся пластинку",
+                            "Renders the mini-player cover art as a spinning circular vinyl record",
+                        ),
                         cfg.mini_vinyl,
                         StudioControl::ToggleMiniVinyl,
                         &mut self.controls,
@@ -1696,8 +1968,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         34,
-                        "Кнопка «Лайк» в мини-плеере",
-                        "Отображает сердечко в мини-плеере при подключённой интеграции (слева или справа)",
+                        tr("Кнопка «Лайк» в мини-плеере", "Like button in mini-player"),
+                        tr(
+                            "Отображает сердечко в мини-плеере при подключённой интеграции (слева или справа)",
+                            "Shows a heart button in the mini-player when browser/desktop bridge is active",
+                        ),
                         cfg.mini_like_pos.label(),
                         crate::config::MiniLikePos::ALL
                             .iter()
@@ -1714,8 +1989,11 @@ impl SettingsStudioRenderer {
                     if cfg.hover_controls && cfg.mini_like_pos != crate::config::MiniLikePos::Off {
                         draw_toggle_card(
                             &mut y,
-                            "Всегда показывать кнопку лайка",
-                            "Оставляет сердечко видимым без наведения; при наведении остальные кнопки плавно сдвигают его",
+                            tr("Всегда показывать кнопку лайка", "Keep Like button always visible"),
+                            tr(
+                                "Оставляет сердечко видимым без наведения; при наведении остальные кнопки плавно сдвигают его",
+                                "Keeps the heart icon pinned even without hover; hover controls smoothly slide beside it",
+                            ),
                             cfg.mini_like_always_visible,
                             StudioControl::ToggleMiniLikeAlwaysVisible,
                             &mut self.controls,
@@ -1724,8 +2002,11 @@ impl SettingsStudioRenderer {
                     if cfg.progress_bar_style != ProgressBarStyle::Off {
                         draw_toggle_card(
                             &mut y,
-                            "Свечение полосы прогресса",
-                            "Добавляет мягкий неоновый ореол вдоль заполненной части прогресс-бара",
+                            tr("Свечение полосы прогресса", "Progress bar glow"),
+                            tr(
+                                "Добавляет мягкий неоновый ореол вдоль заполненной части прогресс-бара",
+                                "Adds a soft ambient glow along the filled portion of the progress bar",
+                            ),
                             cfg.progress_glow,
                             StudioControl::ToggleProgressGlow,
                             &mut self.controls,
@@ -1733,26 +2014,35 @@ impl SettingsStudioRenderer {
                     }
                     draw_toggle_card(
                         &mut y,
-                        "Бегущая строка для длинных названий",
-                        "Плавно прокручивает названия треков, которые не помещаются в ширину капсулы",
+                        tr("Бегущая строка для длинных названий", "Marquee scroll for long titles"),
+                        tr(
+                            "Плавно прокручивает названия треков, которые не помещаются в ширину капсулы",
+                            "Smoothly scrolls track titles that exceed the capsule width",
+                        ),
                         cfg.marquee_titles,
                         StudioControl::ToggleMarquee,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Рамка капсулы",
-                        "Тонкая контурная обводка вокруг мини-плеера и кнопки VPN",
+                        tr("Рамка капсулы", "Capsule border"),
+                        tr(
+                            "Тонкая контурная обводка вокруг мини-плеера и кнопки VPN",
+                            "Draws a subtle 1px outline around the mini-player and VPN pill",
+                        ),
                         cfg.show_border,
                         StudioControl::ToggleShowBorder,
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Размеры и материалы");
+                    draw_sec(&mut y, tr("Размеры и материалы", "Dimensions & Materials"));
                     draw_slider_card(
                         &mut y,
-                        "Ширина капсулы",
-                        "Горизонтальный размер мини-плеера на панели задач",
+                        tr("Ширина капсулы", "Capsule width"),
+                        tr(
+                            "Горизонтальный размер мини-плеера на панели задач",
+                            "Horizontal width of the mini-player on the taskbar",
+                        ),
                         &format!("{} px", cfg.width),
                         (cfg.width as f32 - 210.0) / 310.0,
                         SliderId::Width,
@@ -1760,8 +2050,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Высота капсулы",
-                        "Вертикальный размер мини-плеера (42 px совпадает с кнопкой Win в RustyFiles)",
+                        tr("Высота капсулы", "Capsule height"),
+                        tr(
+                            "Вертикальный размер мини-плеера (42 px совпадает с кнопкой Win в RustyFiles)",
+                            "Vertical height of the mini-player (42 px matches the RustyFiles Start button)",
+                        ),
                         &format!("{} px", cfg.height),
                         (cfg.height as f32 - 34.0) / 30.0,
                         SliderId::Height,
@@ -1769,8 +2062,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Скругление углов",
-                        "Радиус скругления капсулы мини-плеера",
+                        tr("Скругление углов", "Corner radius"),
+                        tr(
+                            "Радиус скругления капсулы мини-плеера",
+                            "Corner rounding radius of the mini-player capsule",
+                        ),
                         &format!("{:.0} px", cfg.corner_radius),
                         (cfg.corner_radius - 6.0) / 18.0,
                         SliderId::Radius,
@@ -1778,8 +2074,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Плотность фона",
-                        "Непрозрачность подложки мини-плеера",
+                        tr("Плотность фона", "Background opacity"),
+                        tr(
+                            "Непрозрачность подложки мини-плеера",
+                            "Surface opacity of the mini-player backdrop",
+                        ),
                         &format!("{:.0}%", cfg.opacity * 100.0),
                         (cfg.opacity - 0.50) / 0.50,
                         SliderId::Opacity,
@@ -1788,8 +2087,11 @@ impl SettingsStudioRenderer {
                     if cfg.show_border {
                         draw_slider_card(
                             &mut y,
-                            "Яркость рамки",
-                            "Прозрачность контурной линии вокруг капсулы",
+                            tr("Яркость рамки", "Border opacity"),
+                            tr(
+                                "Прозрачность контурной линии вокруг капсулы",
+                                "Strength of the 1px border outline around the capsule",
+                            ),
                             &format!("{:.0}%", cfg.border_opacity * 100.0),
                             cfg.border_opacity / 0.40,
                             SliderId::BorderOpacity,
@@ -1798,8 +2100,11 @@ impl SettingsStudioRenderer {
                     }
                     draw_slider_card(
                         &mut y,
-                        "Сила свечения обложки",
-                        "Интенсивность акцентного ореола вокруг обложек треков",
+                        tr("Сила свечения обложки", "Cover glow intensity"),
+                        tr(
+                            "Интенсивность акцентного ореола вокруг обложек треков",
+                            "Intensity of the ambient accent halo around album art",
+                        ),
                         &format!("{:.0}%", cfg.cover_glow_strength * 100.0),
                         cfg.cover_glow_strength,
                         SliderId::CoverGlow,
@@ -1808,8 +2113,11 @@ impl SettingsStudioRenderer {
                     if cfg.enable_vpn && cfg.capsule_layout == CapsuleLayout::Split {
                         draw_slider_card(
                             &mut y,
-                            "Зазор между плеером и VPN",
-                            "Расстояние между мини-плеером и отдельной кнопкой VPN",
+                            tr("Зазор между плеером и VPN", "Gap between player & VPN"),
+                            tr(
+                                "Расстояние между мини-плеером и отдельной кнопкой VPN",
+                                "Spacing between the media capsule and the separate VPN pill",
+                            ),
                             &format!("{} px", cfg.capsule_gap),
                             (cfg.capsule_gap as f32 - 2.0) / 22.0,
                             SliderId::CapsuleGap,
@@ -1817,7 +2125,7 @@ impl SettingsStudioRenderer {
                         );
                     }
 
-                    draw_sec(&mut y, "Визуализатор мини-плеера");
+                    draw_sec(&mut y, tr("Визуализатор мини-плеера", "Mini-Player Visualizer"));
                     let tv_items: Vec<(&'static str, bool, StudioControl)> =
                         TaskbarVisPlacement::ALL
                             .iter()
@@ -1833,8 +2141,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         30,
-                        "Расположение визуализатора",
-                        "Где отображать аудио-спектр внутри мини-плеера (или выключить его)",
+                        tr("Расположение визуализатора", "Visualizer placement"),
+                        tr(
+                            "Где отображать аудио-спектр внутри мини-плеера (или выключить его)",
+                            "Where to render the live audio spectrum inside the mini-player",
+                        ),
                         cfg.taskbar_vis_placement.label(),
                         tv_items,
                         &mut self.controls,
@@ -1842,8 +2153,11 @@ impl SettingsStudioRenderer {
                     if cfg.taskbar_vis_placement == TaskbarVisPlacement::AroundCover {
                         draw_toggle_card(
                             &mut y,
-                            "Обрезать визуализатор по капсуле",
-                            "Жёстко обрезает свечение «Вокруг фото» строго по границам капсулы мини-плеера",
+                            tr("Обрезать визуализатор по капсуле", "Clip visualizer to capsule"),
+                            tr(
+                                "Жёстко обрезает свечение «Вокруг фото» строго по границам капсулы мини-плеера",
+                                "Strictly clips the Around Cover aura to the mini-player capsule bounds",
+                            ),
                             cfg.mini_vis_clip_capsule,
                             StudioControl::ToggleMiniVisClipCapsule,
                             &mut self.controls,
@@ -1852,8 +2166,11 @@ impl SettingsStudioRenderer {
                             let val_str = format!("{} px", cfg.mini_vis_bleed_y.round() as i32);
                             draw_slider_card(
                                 &mut y,
-                                "Вылет визуализатора по вертикали",
-                                "Ограничивает вылет свечения сверху и снизу (0 px — по капсуле, 3 px — по краю панели задач), не трогая вылет по бокам",
+                                tr("Вылет визуализатора по вертикали", "Vertical visualizer bleed"),
+                                tr(
+                                    "Ограничивает вылет свечения сверху и снизу (0 px — по капсуле, 3 px — по краю панели задач), не трогая вылет по бокам",
+                                    "Limits vertical glow overhang top & bottom (0 px = capsule edge, 3 px = taskbar edge) without clipping horizontal bleed",
+                                ),
                                 &val_str,
                                 (cfg.mini_vis_bleed_y / 12.0).clamp(0.0, 1.0),
                                 SliderId::MiniVisBleedY,
@@ -1882,8 +2199,11 @@ impl SettingsStudioRenderer {
                         draw_select_card(
                             &mut y,
                             31,
-                            "Стиль визуализатора",
-                            "Форма отображения спектра именно в мини-плеере",
+                            tr("Стиль визуализатора", "Visualizer style"),
+                            tr(
+                                "Форма отображения спектра именно в мини-плеере",
+                                "Spectrum waveform shape inside the mini-player",
+                            ),
                             cfg.visualizer_mode.label(),
                             vm_items,
                             &mut self.controls,
@@ -1902,8 +2222,11 @@ impl SettingsStudioRenderer {
                         draw_select_card(
                             &mut y,
                             32,
-                            "Направление частот",
-                            "Откуда растут низкие и высокие частоты в мини-плеере",
+                            tr("Направление частот", "Frequency direction"),
+                            tr(
+                                "Откуда растут низкие и высокие частоты в мини-плеере",
+                                "Order of low-to-high frequency bands in the mini-player",
+                            ),
                             cfg.vis_direction.label(),
                             vd_items,
                             &mut self.controls,
@@ -1912,8 +2235,11 @@ impl SettingsStudioRenderer {
                     if cfg.taskbar_vis_placement != TaskbarVisPlacement::Off {
                         draw_slider_card(
                             &mut y,
-                            "Сила визуализатора",
-                            "Индивидуальное усиление визуализатора мини-плеера (помогает при тихой музыке)",
+                            tr("Сила визуализатора", "Visualizer gain"),
+                            tr(
+                                "Индивидуальное усиление визуализатора мини-плеера (помогает при тихой музыке)",
+                                "Individual amplitude boost for the mini-player visualizer",
+                            ),
                             &format!("{:.0}%", cfg.mini_vis_gain * 100.0),
                             (cfg.mini_vis_gain - 0.3) / 2.7,
                             SliderId::MiniVisGain,
@@ -1923,7 +2249,7 @@ impl SettingsStudioRenderer {
                 }
                 1 => {
                     // ==================== TAB 1: БОЛЬШОЙ ПЛЕЕР ====================
-                    draw_sec(&mut y, "Появление и анимация");
+                    draw_sec(&mut y, tr("Появление и анимация", "Placement & Animation"));
                     let pl_items: Vec<(&'static str, bool, StudioControl)> = PopupPlacement::ALL
                         .iter()
                         .copied()
@@ -1938,8 +2264,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         10,
-                        "Место появления",
-                        "Где открывается карточка большого плеера при клике по мини-бару",
+                        tr("Место появления", "Popup placement"),
+                        tr(
+                            "Где открывается карточка большого плеера при клике по мини-бару",
+                            "Where the expanded player card opens when clicking the mini-player",
+                        ),
                         cfg.popup_placement.label(),
                         pl_items,
                         &mut self.controls,
@@ -1958,50 +2287,68 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         11,
-                        "Направление анимации",
-                        "С какой стороны выезжает большой плеер при открытии",
+                        tr("Направление анимации", "Slide direction"),
+                        tr(
+                            "С какой стороны выезжает большой плеер при открытии",
+                            "Direction from which the expanded player slides in",
+                        ),
                         cfg.popup_anim_dir.label(),
                         dir_items,
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Внешний вид карточки");
+                    draw_sec(&mut y, tr("Внешний вид карточки", "Card Appearance"));
                     draw_toggle_card(
                         &mut y,
-                        "Размытие фона (Acrylic)",
-                        "Включает мягкое системное размытие под окном большого плеера",
+                        tr("Размытие фона (Acrylic)", "Frosted backdrop blur"),
+                        tr(
+                            "Включает мягкое системное размытие под окном большого плеера",
+                            "Enables frosted backdrop blur behind the expanded player card",
+                        ),
                         cfg.popup_blur,
                         StudioControl::TogglePopupBlur,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Внутренняя Fluent-карточка",
-                        "Объединяет название, прогресс и кнопки управления в отдельный стеклянный блок",
+                        tr("Внутренняя Fluent-карточка", "Inner Fluent glass card"),
+                        tr(
+                            "Объединяет название, прогресс и кнопки управления в отдельный стеклянный блок",
+                            "Groups track info, seekbar, and transport controls inside a frosted glass block",
+                        ),
                         cfg.popup_fluent_card,
                         StudioControl::TogglePopupFluentCard,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Внешняя обводка окна",
-                        "Тонкий контур по периметру карточки большого плеера",
+                        tr("Внешняя обводка окна", "Outer card border"),
+                        tr(
+                            "Тонкий контур по периметру карточки большого плеера",
+                            "Draws a crisp 1px rim around the expanded player card",
+                        ),
                         cfg.popup_border,
                         StudioControl::TogglePopupBorder,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Вращающийся винил",
-                        "Отображает обложку в большом плеере как круглую вращающуюся пластинку",
+                        tr("Вращающийся винил", "Spinning vinyl cover"),
+                        tr(
+                            "Отображает обложку в большом плеере как круглую вращающуюся пластинку",
+                            "Renders album art in the expanded player as a spinning vinyl disc",
+                        ),
                         cfg.popup_vinyl,
                         StudioControl::TogglePopupVinyl,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Свечение полосы прогресса",
-                        "Добавляет мягкий неоновый ореол вдоль полосы перемотки в большом плеере",
+                        tr("Свечение полосы прогресса", "Seekbar glow"),
+                        tr(
+                            "Добавляет мягкий неоновый ореол вдоль полосы перемотки в большом плеере",
+                            "Adds a soft accent glow along the seekbar in the expanded player",
+                        ),
                         cfg.popup_progress_glow,
                         StudioControl::TogglePopupProgressGlow,
                         &mut self.controls,
@@ -2009,8 +2356,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         15,
-                        "Регулировка громкости",
-                        "Полоса снизу карточки, компактная кнопка справа (слайдер вверх) или выкл",
+                        tr("Регулировка громкости", "Volume control style"),
+                        tr(
+                            "Полоса снизу карточки, компактная кнопка справа (слайдер вверх) или выкл",
+                            "Bottom volume bar, compact hover button with vertical slider, or hidden",
+                        ),
                         cfg.popup_volume_style.label(),
                         PopupVolumeStyle::ALL
                             .iter()
@@ -2025,7 +2375,7 @@ impl SettingsStudioRenderer {
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Визуализатор большого плеера");
+                    draw_sec(&mut y, tr("Визуализатор большого плеера", "Expanded Player Visualizer"));
                     let pv_items: Vec<(&'static str, bool, StudioControl)> = PopupVisPlacement::ALL
                         .iter()
                         .copied()
@@ -2040,8 +2390,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         12,
-                        "Расположение визуализатора",
-                        "Где рисуется аудио-волна внутри карточки большого плеера (или выключить)",
+                        tr("Расположение визуализатора", "Visualizer placement"),
+                        tr(
+                            "Где рисуется аудио-волна внутри карточки большого плеера (или выключить)",
+                            "Where the live audio spectrum is drawn inside the expanded player card",
+                        ),
                         cfg.popup_vis_placement.label(),
                         pv_items,
                         &mut self.controls,
@@ -2067,8 +2420,11 @@ impl SettingsStudioRenderer {
                         draw_select_card(
                             &mut y,
                             13,
-                            "Стиль визуализатора",
-                            "Форма отображения спектра именно в большом плеере",
+                            tr("Стиль визуализатора", "Visualizer style"),
+                            tr(
+                                "Форма отображения спектра именно в большом плеере",
+                                "Spectrum waveform shape inside the expanded player",
+                            ),
                             cfg.popup_vis_mode.label(),
                             pvm_items,
                             &mut self.controls,
@@ -2087,8 +2443,11 @@ impl SettingsStudioRenderer {
                         draw_select_card(
                             &mut y,
                             14,
-                            "Направление частот",
-                            "Откуда растут низкие и высокие частоты в большом плеере",
+                            tr("Направление частот", "Frequency direction"),
+                            tr(
+                                "Откуда растут низкие и высокие частоты в большом плеере",
+                                "Order of low-to-high frequency bands in the expanded player",
+                            ),
                             cfg.popup_vis_dir.label(),
                             pvd_items,
                             &mut self.controls,
@@ -2097,8 +2456,11 @@ impl SettingsStudioRenderer {
                     if cfg.popup_vis_placement == PopupVisPlacement::BelowCover {
                         draw_slider_card(
                             &mut y,
-                            "Высота визуализатора в поп-апе",
-                            "Вертикальный размах волны под обложкой",
+                            tr("Высота визуализатора в поп-апе", "Visualizer height"),
+                            tr(
+                                "Вертикальный размах волны под обложкой",
+                                "Vertical height of the spectrum area below the cover",
+                            ),
                             &format!("{:.0} px", cfg.popup_vis_height),
                             (cfg.popup_vis_height - 16.0) / 104.0,
                             SliderId::PopupVisHeight,
@@ -2108,8 +2470,11 @@ impl SettingsStudioRenderer {
                     if cfg.popup_vis_placement != PopupVisPlacement::Off {
                         draw_slider_card(
                             &mut y,
-                            "Сила визуализатора",
-                            "Индивидуальное усиление визуализатора большого плеера",
+                            tr("Сила визуализатора", "Visualizer gain"),
+                            tr(
+                                "Индивидуальное усиление визуализатора большого плеера",
+                                "Individual amplitude boost for the expanded player visualizer",
+                            ),
                             &format!("{:.0}%", cfg.popup_vis_gain * 100.0),
                             (cfg.popup_vis_gain - 0.3) / 2.7,
                             SliderId::PopupVisGain,
@@ -2119,26 +2484,29 @@ impl SettingsStudioRenderer {
                 }
                 2 => {
                     // ==================== TAB 2: ПОЛНЫЙ ЭКРАН ====================
-                    draw_sec(&mut y, "Компоновка и визуализатор");
+                    draw_sec(&mut y, tr("Компоновка и визуализатор", "Layout & Visualizer"));
                     let cur_fs_layout = if cfg.fs_layout == FullscreenLayout::SplitWide {
-                        "Сплит (широкий)"
+                        tr("Сплит (широкий)", "Split (wide)")
                     } else {
-                        "По центру"
+                        tr("По центру", "Centered")
                     };
                     draw_select_card(
                         &mut y,
                         20,
-                        "Макет полноэкранного режима",
-                        "Расположение обложки и блока управления на весь экран",
+                        tr("Макет полноэкранного режима", "Fullscreen layout"),
+                        tr(
+                            "Расположение обложки и блока управления на весь экран",
+                            "Arrangement of album art and transport controls in fullscreen mode",
+                        ),
                         cur_fs_layout,
                         vec![
                             (
-                                "Сплит (широкий)",
+                                tr("Сплит (широкий)", "Split (wide)"),
                                 cfg.fs_layout == FullscreenLayout::SplitWide,
                                 StudioControl::FsLayout(FullscreenLayout::SplitWide),
                             ),
                             (
-                                "По центру",
+                                tr("По центру", "Centered"),
                                 cfg.fs_layout != FullscreenLayout::SplitWide,
                                 StudioControl::FsLayout(FullscreenLayout::Centered),
                             ),
@@ -2148,8 +2516,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         122,
-                        "Стиль обложки",
-                        "Квадратная обложка, круглая пластинка или конверт с торчащей вращающейся пластинкой (SoundCloud)",
+                        tr("Стиль обложки", "Cover style"),
+                        tr(
+                            "Квадратная обложка, круглая пластинка или конверт с торчащей вращающейся пластинкой (SoundCloud)",
+                            "Square cover, spinning vinyl disc, or album sleeve with protruding vinyl record",
+                        ),
                         cfg.fs_cover_style.label(),
                         FsCoverStyle::ALL
                             .iter()
@@ -2166,8 +2537,11 @@ impl SettingsStudioRenderer {
                     if cfg.fs_cover_style == FsCoverStyle::VinylSleeve {
                         draw_toggle_card(
                             &mut y,
-                            "Прятать пластинку на паузе",
-                            "При паузе виниловая пластинка плавно заезжает обратно в конверт, а обложка центрируется",
+                            tr("Прятать пластинку на паузе", "Retract vinyl disc when paused"),
+                            tr(
+                                "При паузе виниловая пластинка плавно заезжает обратно в конверт, а обложка центрируется",
+                                "Smoothly slides the vinyl disc back into the sleeve and centers the cover on pause",
+                            ),
                             cfg.fs_vinyl_retract_on_pause,
                             StudioControl::ToggleFsVinylRetractOnPause,
                             &mut self.controls,
@@ -2175,27 +2549,33 @@ impl SettingsStudioRenderer {
                     }
                     draw_toggle_card(
                         &mut y,
-                        "Свечение полосы прогресса",
-                        "Добавляет мягкий неоновый ореол вдоль полосы перемотки в полноэкранном плеере",
+                        tr("Свечение полосы прогресса", "Seekbar glow"),
+                        tr(
+                            "Добавляет мягкий неоновый ореол вдоль полосы перемотки в полноэкранном плеере",
+                            "Adds a soft feathered accent glow along the fullscreen seekbar",
+                        ),
                         cfg.fs_progress_glow,
                         StudioControl::ToggleFsProgressGlow,
                         &mut self.controls,
                     );
                     let cur_fs_vis = match cfg.fs_vis_mode {
-                        VisualizerMode::Wave => "Горизонт (нить)",
-                        VisualizerMode::SilkWaves => "Шёлковые волны",
-                        VisualizerMode::Off => "Выкл",
-                        _ => "Спектр (столбики)",
+                        VisualizerMode::Wave => tr("Горизонт (нить)", "Horizon thread"),
+                        VisualizerMode::SilkWaves => tr("Шёлковые волны", "Silk waves"),
+                        VisualizerMode::Off => tr("Выкл", "Off"),
+                        _ => tr("Спектр (столбики)", "Spectrum bars"),
                     };
                     draw_select_card(
                         &mut y,
                         21,
-                        "Стиль визуализатора",
-                        "Симметричные столбики, переплетённые шёлковые волны или светящаяся нить",
+                        tr("Стиль визуализатора", "Visualizer style"),
+                        tr(
+                            "Симметричные столбики, переплетённые шёлковые волны или светящаяся нить",
+                            "Symmetrical spectrum bars, intertwined silk ribbons, or luminous horizon thread",
+                        ),
                         cur_fs_vis,
                         vec![
                             (
-                                "Спектр (столбики)",
+                                tr("Спектр (столбики)", "Spectrum bars"),
                                 matches!(
                                     cfg.fs_vis_mode,
                                     VisualizerMode::Mirrored | VisualizerMode::Bars
@@ -2203,17 +2583,17 @@ impl SettingsStudioRenderer {
                                 StudioControl::FsVisMode(VisualizerMode::Mirrored),
                             ),
                             (
-                                "Шёлковые волны",
+                                tr("Шёлковые волны", "Silk waves"),
                                 cfg.fs_vis_mode == VisualizerMode::SilkWaves,
                                 StudioControl::FsVisMode(VisualizerMode::SilkWaves),
                             ),
                             (
-                                "Горизонт (нить)",
+                                tr("Горизонт (нить)", "Horizon thread"),
                                 cfg.fs_vis_mode == VisualizerMode::Wave,
                                 StudioControl::FsVisMode(VisualizerMode::Wave),
                             ),
                             (
-                                "Выкл",
+                                tr("Выкл", "Off"),
                                 cfg.fs_vis_mode == VisualizerMode::Off,
                                 StudioControl::FsVisMode(VisualizerMode::Off),
                             ),
@@ -2223,8 +2603,11 @@ impl SettingsStudioRenderer {
                     if cfg.fs_vis_mode != VisualizerMode::Off {
                         draw_slider_card(
                             &mut y,
-                            "Высота визуализатора",
-                            "Максимальная амплитуда спектра или нити в полноэкранном режиме",
+                            tr("Высота визуализатора", "Visualizer height"),
+                            tr(
+                                "Максимальная амплитуда спектра или нити в полноэкранном режиме",
+                                "Maximum vertical amplitude of the fullscreen waveform",
+                            ),
                             &format!("{:.0} px", cfg.fs_vis_height),
                             (cfg.fs_vis_height - 28.0) / 132.0,
                             SliderId::FsVisHeight,
@@ -2232,8 +2615,11 @@ impl SettingsStudioRenderer {
                         );
                         draw_slider_card(
                             &mut y,
-                            "Сила визуализатора",
-                            "Индивидуальное усиление визуализатора в полноэкранном режиме",
+                            tr("Сила визуализатора", "Visualizer gain"),
+                            tr(
+                                "Индивидуальное усиление визуализатора в полноэкранном режиме",
+                                "Individual amplitude boost for the fullscreen visualizer",
+                            ),
                             &format!("{:.0}%", cfg.fs_vis_gain * 100.0),
                             (cfg.fs_vis_gain - 0.3) / 2.7,
                             SliderId::FsVisGain,
@@ -2241,11 +2627,14 @@ impl SettingsStudioRenderer {
                         );
                     }
 
-                    draw_sec(&mut y, "Обложка и фон");
+                    draw_sec(&mut y, tr("Обложка и фон", "Cover & Backdrop"));
                     draw_slider_card(
                         &mut y,
-                        "Размер обложки",
-                        "Размер квадратной обложки трека в полноэкранном плеере",
+                        tr("Размер обложки", "Cover size"),
+                        tr(
+                            "Размер квадратной обложки трека в полноэкранном плеере",
+                            "Size of the album artwork in fullscreen mode",
+                        ),
                         &format!("{} px", cfg.fs_cover_size),
                         (cfg.fs_cover_size as f32 - 220.0) / 280.0,
                         SliderId::FsCoverSize,
@@ -2253,8 +2642,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Пульсация фона от баса",
-                        "Сила мягкого дыхания градиентного фона в такт низким частотам",
+                        tr("Пульсация фона от баса", "Bass backdrop pulse"),
+                        tr(
+                            "Сила мягкого дыхания градиентного фона в такт низким частотам",
+                            "Strength of the ambient backdrop breathing in sync with bass frequencies",
+                        ),
                         &format!("{:.0}%", cfg.fs_bass_pulse * 100.0),
                         cfg.fs_bass_pulse,
                         SliderId::FsBassPulse,
@@ -2262,8 +2654,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Размытие фона (Acrylic)",
-                        "Включает полупрозрачное размытие рабочего стола за полноэкранным плеером",
+                        tr("Размытие фона (Acrylic)", "Acrylic desktop blur"),
+                        tr(
+                            "Включает полупрозрачное размытие рабочего стола за полноэкранным плеером",
+                            "Enables translucent desktop blur behind the fullscreen player",
+                        ),
                         cfg.fs_blur,
                         StudioControl::ToggleFsBlur,
                         &mut self.controls,
@@ -2271,11 +2666,14 @@ impl SettingsStudioRenderer {
                 }
                 3 => {
                     // ==================== TAB 3: ЗВУК И АНИМАЦИЯ ====================
-                    draw_sec(&mut y, "Общие параметры аудио-анализатора");
+                    draw_sec(&mut y, tr("Общие параметры аудио-анализатора", "Audio Spectrum Analyzer"));
                     draw_toggle_card(
                         &mut y,
-                        "Захватывать только активный плеер",
-                        "Визуализатор слушает только музыку (без Discord, игр и системных звуков)",
+                        tr("Захватывать только активный плеер", "Capture active media player only"),
+                        tr(
+                            "Визуализатор слушает только музыку (без Discord, игр и системных звуков)",
+                            "Isolates visualizer capture to the active music player (ignores Discord, games, and system sounds)",
+                        ),
                         cfg.vis_capture_active_only,
                         StudioControl::ToggleVisCaptureActiveOnly,
                         &mut self.controls,
@@ -2283,8 +2681,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         33,
-                        "На что реагирует визуализатор",
-                        "Готовые частотные пресеты: мощный удар на дропах и басах, ритм, вокал или весь спектр",
+                        tr("На что реагирует визуализатор", "Frequency response preset"),
+                        tr(
+                            "Готовые частотные пресеты: мощный удар на дропах и басах, ритм, вокал или весь спектр",
+                            "Frequency presets: heavy bass drops, beat punch, vocals, or full spectrum",
+                        ),
                         cfg.vis_freq_preset.label(),
                         VisFreqPreset::ALL
                             .iter()
@@ -2300,8 +2701,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Чувствительность к звуку",
-                        "Общее усиление реакции всех визуализаторов на громкость трека",
+                        tr("Чувствительность к звуку", "Audio sensitivity"),
+                        tr(
+                            "Общее усиление реакции всех визуализаторов на громкость трека",
+                            "Global reactivity gain across all visualizers",
+                        ),
                         &format!("{:.0}%", cfg.vis_sensitivity * 100.0),
                         (cfg.vis_sensitivity - 0.4) / 2.6,
                         SliderId::VisSensitivity,
@@ -2309,8 +2713,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Плавность движения",
-                        "Сглаживание переходов между кадрами (меньше — резче под бит)",
+                        tr("Плавность движения", "Temporal smoothing"),
+                        tr(
+                            "Сглаживание переходов между кадрами (меньше — резче под бит)",
+                            "Frame-to-frame smoothing (lower = snappier beat transients)",
+                        ),
                         &format!("{:.0}%", cfg.vis_smoothing * 100.0),
                         cfg.vis_smoothing / 0.92,
                         SliderId::VisSmoothing,
@@ -2318,8 +2725,11 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Нижняя граница частот (Бас)",
-                        "С какой части спектра начинается анализ (меньше — больше саб-баса)",
+                        tr("Нижняя граница частот (Бас)", "Low frequency cutoff (Bass)"),
+                        tr(
+                            "С какой части спектра начинается анализ (меньше — больше саб-баса)",
+                            "Lower spectrum bound (lower = deeper sub-bass response)",
+                        ),
                         &format!("{:.0}%", cfg.vis_low_freq * 100.0),
                         cfg.vis_low_freq / 0.45,
                         SliderId::VisLowFreq,
@@ -2327,15 +2737,18 @@ impl SettingsStudioRenderer {
                     );
                     draw_slider_card(
                         &mut y,
-                        "Верхняя граница частот (Верха)",
-                        "До какой частоты анализируется спектр (меньше — фокус на басах и вокале)",
+                        tr("Верхняя граница частот (Верха)", "High frequency cutoff (Treble)"),
+                        tr(
+                            "До какой частоты анализируется спектр (меньше — фокус на басах и вокале)",
+                            "Upper spectrum bound (lower = focus on bass & vocals)",
+                        ),
                         &format!("{:.0}%", cfg.vis_high_freq * 100.0),
                         (cfg.vis_high_freq - 0.20) / 0.80,
                         SliderId::VisHighFreq,
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Физика анимаций (macOS Spring)");
+                    draw_sec(&mut y, tr("Физика анимаций (macOS Spring)", "Animation Physics (macOS Spring)"));
                     let ap_items: Vec<(&'static str, bool, StudioControl)> = AnimationProfile::ALL
                         .iter()
                         .copied()
@@ -2350,8 +2763,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         34,
-                        "Профиль анимации",
-                        "Характер пружинных переходов при открытии окон и наведении",
+                        tr("Профиль анимации", "Animation profile"),
+                        tr(
+                            "Характер пружинных переходов при открытии окон и наведении",
+                            "Spring curve used for window transitions and hover interactions",
+                        ),
                         cfg.anim_profile.label(),
                         ap_items,
                         &mut self.controls,
@@ -2359,8 +2775,11 @@ impl SettingsStudioRenderer {
                     if cfg.anim_profile != AnimationProfile::Off {
                         draw_slider_card(
                             &mut y,
-                            "Скорость отклика",
-                            "Общая скорость всех анимаций интерфейса",
+                            tr("Скорость отклика", "Animation speed"),
+                            tr(
+                                "Общая скорость всех анимаций интерфейса",
+                                "Overall responsiveness speed of all UI transitions",
+                            ),
                             &format!("{:.0}%", cfg.anim_speed * 100.0),
                             (cfg.anim_speed - 0.5) / 1.5,
                             SliderId::AnimSpeed,
@@ -2368,8 +2787,11 @@ impl SettingsStudioRenderer {
                         );
                         draw_slider_card(
                             &mut y,
-                            "Упругость (Bounce)",
-                            "Сила пружинного отскока при появлении и нажатии кнопок",
+                            tr("Упругость (Bounce)", "Spring bounce"),
+                            tr(
+                                "Сила пружинного отскока при появлении и нажатии кнопок",
+                                "Spring overshoot intensity when opening panels and pressing buttons",
+                            ),
                             &format!("{:.0}%", cfg.anim_bounce * 100.0),
                             (cfg.anim_bounce - 0.6) / 1.0,
                             SliderId::AnimBounce,
@@ -2378,8 +2800,11 @@ impl SettingsStudioRenderer {
                     }
                     draw_toggle_card(
                         &mut y,
-                        "Живое расширение капсулы при наведении",
-                        "Плавный эффект Dynamic Island при наведении курсора на мини-плеер",
+                        tr("Живое расширение капсулы при наведении", "Dynamic capsule expansion on hover"),
+                        tr(
+                            "Плавный эффект Dynamic Island при наведении курсора на мини-плеер",
+                            "Subtle Dynamic Island scale expansion when hovering over the mini-player",
+                        ),
                         cfg.hover_expand,
                         StudioControl::ToggleHoverExpand,
                         &mut self.controls,
@@ -2390,8 +2815,11 @@ impl SettingsStudioRenderer {
                     draw_sec(&mut y, "WireGuard / AmneziaWG");
                     draw_toggle_card(
                         &mut y,
-                        "Показывать кнопку VPN",
-                        "Быстрое включение и выключение туннеля WireGuard / AmneziaWG в один клик",
+                        tr("Показывать кнопку VPN", "Show VPN toggle pill"),
+                        tr(
+                            "Быстрое включение и выключение туннеля WireGuard / AmneziaWG в один клик",
+                            "One-click WireGuard / AmneziaWG tunnel toggle right next to the player",
+                        ),
                         cfg.enable_vpn,
                         StudioControl::ToggleVpn,
                         &mut self.controls,
@@ -2400,21 +2828,24 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         40,
-                        "Расположение кнопки VPN",
-                        "Отдельная капсула рядом с плеером или встроенный значок внутри",
+                        tr("Расположение кнопки VPN", "VPN button layout"),
+                        tr(
+                            "Отдельная капсула рядом с плеером или встроенный значок внутри",
+                            "Separate pill next to the player or compact shield inside the player",
+                        ),
                         if cfg.capsule_layout == CapsuleLayout::Split {
-                            "Отдельная кнопка"
+                            tr("Отдельная кнопка", "Separate pill")
                         } else {
-                            "Внутри плеера"
+                            tr("Внутри плеера", "Inside player")
                         },
                         vec![
                             (
-                                "Отдельная кнопка",
+                                tr("Отдельная кнопка", "Separate pill"),
                                 cfg.capsule_layout == CapsuleLayout::Split,
                                 StudioControl::SetCapsuleLayout(CapsuleLayout::Split),
                             ),
                             (
-                                "Внутри плеера",
+                                tr("Внутри плеера", "Inside player"),
                                 cfg.capsule_layout == CapsuleLayout::Unified,
                                 StudioControl::SetCapsuleLayout(CapsuleLayout::Unified),
                             ),
@@ -2435,27 +2866,36 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         41,
-                        "Вид кнопки VPN",
-                        "Комбинация иконки щита, текста статуса и индикатора",
+                        tr("Вид кнопки VPN", "VPN badge style"),
+                        tr(
+                            "Комбинация иконки щита, текста статуса и индикатора",
+                            "Combination of shield icon, status label, and status dot",
+                        ),
                         cfg.vpn_badge_style.label(),
                         vb_items,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Зелёный фон при включённом VPN",
-                        "Подсвечивает капсулу VPN мягким изумрудным оттенком при активном подключении",
+                        tr("Зелёный фон при включённом VPN", "Emerald tint when VPN is active"),
+                        tr(
+                            "Подсвечивает капсулу VPN мягким изумрудным оттенком при активном подключении",
+                            "Tints the VPN pill with a soft emerald glow while connected",
+                        ),
                         cfg.vpn_green_bg,
                         StudioControl::ToggleVpnGreenBg,
                         &mut self.controls,
                     );
 
-                    draw_sec(&mut y, "Раздельное туннелирование (WireSock)");
+                    draw_sec(&mut y, tr("Раздельное туннелирование (WireSock)", "Split Tunneling (WireSock)"));
 
-                    // Pick .conf file card directly from Settings UI (no need to edit config.json!)
                     {
                         let conf_desc = if cfg.vpn_conf_path.trim().is_empty() {
-                            "Не выбран (автопоиск WireGuard). Для WireSock выберите обычный .conf файл".to_string()
+                            tr(
+                                "Не выбран (автопоиск WireGuard). Для WireSock выберите обычный .conf файл",
+                                "Not selected (auto-detects WireGuard). Select a .conf file for WireSock split tunneling",
+                            )
+                            .to_string()
                         } else {
                             cfg.vpn_conf_path.clone()
                         };
@@ -2498,7 +2938,9 @@ impl SettingsStudioRenderer {
                             bottom: btn_cy + 15.0,
                         };
                         if let Some(ref tb) = title_b {
-                            let tw: Vec<u16> = "Конфиг туннеля (.conf)".encode_utf16().collect();
+                            let tw: Vec<u16> = tr("Конфиг туннеля (.conf)", "Tunnel config (.conf)")
+                                .encode_utf16()
+                                .collect();
                             rt.DrawText(
                                 &tw,
                                 &self.lbl_fmt,
@@ -2514,11 +2956,6 @@ impl SettingsStudioRenderer {
                             );
                         }
                         if let Some(ref db) = desc_b {
-                            let conf_desc = if cfg.vpn_conf_path.trim().is_empty() {
-                                "Не выбран (автопоиск WireGuard). Для WireSock выберите обычный .conf файл".to_string()
-                            } else {
-                                cfg.vpn_conf_path.clone()
-                            };
                             let dw: Vec<u16> = conf_desc.encode_utf16().collect();
                             rt.DrawText(
                                 &dw,
@@ -2565,7 +3002,9 @@ impl SettingsStudioRenderer {
                             );
                         }
                         if let Some(ref tb) = title_b {
-                            let bw: Vec<u16> = "Выбрать .conf".encode_utf16().collect();
+                            let bw: Vec<u16> = tr("Выбрать .conf", "Choose .conf")
+                                .encode_utf16()
+                                .collect();
                             rt.DrawText(
                                 &bw,
                                 &self.chip_fmt,
@@ -2592,8 +3031,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         42,
-                        "Режим раздельного туннелирования",
-                        "Требуется установленный WireSock VPN Client и обычный .conf (DisallowedApps / AllowedApps)",
+                        tr("Режим раздельного туннелирования", "Split tunneling mode"),
+                        tr(
+                            "Требуется установленный WireSock VPN Client и обычный .conf (DisallowedApps / AllowedApps)",
+                            "Requires WireSock VPN Client and a standard .conf file (DisallowedApps / AllowedApps)",
+                        ),
                         cfg.vpn_split_mode.label(),
                         sm_items,
                         &mut self.controls,
@@ -2631,7 +3073,9 @@ impl SettingsStudioRenderer {
                             );
                         }
                         if let Some(ref tb) = title_b {
-                            let tw: Vec<u16> = "Список приложений (.exe)".encode_utf16().collect();
+                            let tw: Vec<u16> = tr("Список приложений (.exe)", "Application list (.exe)")
+                                .encode_utf16()
+                                .collect();
                             rt.DrawText(
                                 &tw,
                                 &self.lbl_fmt,
@@ -2648,9 +3092,15 @@ impl SettingsStudioRenderer {
                         }
                         if let Some(ref db) = desc_b {
                             let hint = if cfg.vpn_split_apps.is_empty() {
-                                "Список пуст — нажмите «+ Добавить .exe» справа"
+                                tr(
+                                    "Список пуст — нажмите «+ Добавить .exe» справа",
+                                    "List is empty — click '+ Add .exe' on the right",
+                                )
                             } else {
-                                "Кликните по приложению ниже, чтобы удалить его из списка"
+                                tr(
+                                    "Кликните по приложению ниже, чтобы удалить его из списка",
+                                    "Click an application chip below to remove it",
+                                )
                             };
                             let dw: Vec<u16> = hint.encode_utf16().collect();
                             rt.DrawText(
@@ -2706,7 +3156,9 @@ impl SettingsStudioRenderer {
                             );
                         }
                         if let Some(ref tb) = title_b {
-                            let aw: Vec<u16> = "+ Добавить .exe".encode_utf16().collect();
+                            let aw: Vec<u16> = tr("+ Добавить .exe", "+ Add .exe")
+                                .encode_utf16()
+                                .collect();
                             rt.DrawText(
                                 &aw,
                                 &self.chip_fmt,
@@ -2784,8 +3236,11 @@ impl SettingsStudioRenderer {
                     // ==================== TAB 5: СОЧЕТАНИЯ КЛАВИШ ====================
                     draw_toggle_card(
                         &mut y,
-                        "Глобальные горячие клавиши",
-                        "Позволяют управлять воспроизведением из любых приложений и игр",
+                        tr("Глобальные горячие клавиши", "Global media hotkeys"),
+                        tr(
+                            "Позволяют управлять воспроизведением из любых приложений и игр",
+                            "Control playback, volume, and favorites from any window or game",
+                        ),
                         cfg.enable_hotkeys,
                         StudioControl::ToggleHotkeys,
                         &mut self.controls,
@@ -2793,20 +3248,22 @@ impl SettingsStudioRenderer {
                     if cfg.enable_hotkeys {
                     y += 4.0;
 
-                    // Unified RustyFiles Keybindings Card (matching user screenshot!)
                     let hks = [
-                        ("Пауза / Воспроизведение", &cfg.hk_play_pause, HotkeySlot::PlayPause),
-                        ("Следующий трек", &cfg.hk_next, HotkeySlot::Next),
-                        ("Предыдущий трек", &cfg.hk_prev, HotkeySlot::Prev),
-                        ("Полноэкранный плеер", &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
-                        ("Громкость плеера +", &cfg.hk_vol_up, HotkeySlot::VolUp),
-                        ("Громкость плеера −", &cfg.hk_vol_down, HotkeySlot::VolDown),
-                        ("Выкл / Вкл звук (Mute)", &cfg.hk_vol_mute, HotkeySlot::VolMute),
-                        ("Добавить в избранное (Лайк)", &cfg.hk_like, HotkeySlot::Like),
-                        ("Перемешивание (Shuffle)", &cfg.hk_shuffle, HotkeySlot::Shuffle),
-                        ("Повтор (Repeat)", &cfg.hk_repeat, HotkeySlot::Repeat),
+                        (tr("Пауза / Воспроизведение", "Play / Pause"), &cfg.hk_play_pause, HotkeySlot::PlayPause),
+                        (tr("Следующий трек", "Next track"), &cfg.hk_next, HotkeySlot::Next),
+                        (tr("Предыдущий трек", "Previous track"), &cfg.hk_prev, HotkeySlot::Prev),
+                        (tr("Полноэкранный плеер", "Fullscreen player"), &cfg.hk_fullscreen, HotkeySlot::Fullscreen),
+                        (tr("Громкость плеера +", "Player volume +"), &cfg.hk_vol_up, HotkeySlot::VolUp),
+                        (tr("Громкость плеера −", "Player volume −"), &cfg.hk_vol_down, HotkeySlot::VolDown),
+                        (tr("Выкл / Вкл звук (Mute)", "Mute / Unmute player"), &cfg.hk_vol_mute, HotkeySlot::VolMute),
+                        (tr("Добавить в избранное (Лайк)", "Like / Favorite track"), &cfg.hk_like, HotkeySlot::Like),
+                        (tr("Перемешивание (Shuffle)", "Toggle Shuffle"), &cfg.hk_shuffle, HotkeySlot::Shuffle),
+                        (tr("Повтор (Repeat)", "Cycle Repeat"), &cfg.hk_repeat, HotkeySlot::Repeat),
                     ];
-                    let hk_desc = "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).";
+                    let hk_desc = tr(
+                        "Чтобы изменить сочетание, нажмите на клавишу справа и введите новую комбинацию (Esc — отмена).",
+                        "Click a shortcut button on the right and press a new key combination (Esc to cancel).",
+                    );
                     let hk_desc_h = measure_desc_h(hk_desc, (pw - 32.0).max(120.0));
                     let header_h = (38.0 + hk_desc_h + 14.0).max(74.0);
                     let row_h = 44.0f32;
@@ -2840,7 +3297,9 @@ impl SettingsStudioRenderer {
                         );
                     }
                     if let Some(ref tb) = title_b {
-                        let hw: Vec<u16> = "Сочетания клавиш".encode_utf16().collect();
+                        let hw: Vec<u16> = tr("Сочетания клавиш", "Keybindings")
+                            .encode_utf16()
+                            .collect();
                         rt.DrawText(
                             &hw,
                             &self.sec_fmt,
@@ -2907,7 +3366,7 @@ impl SettingsStudioRenderer {
                         }
                         let rec = recording_hk == Some(slot);
                         let key_txt = if rec {
-                            "Нажмите клавиши...".to_string()
+                            tr("Нажмите клавиши...", "Press keys...").to_string()
                         } else {
                             val.clone()
                         };
@@ -2946,9 +3405,9 @@ impl SettingsStudioRenderer {
                             &if rec {
                                 color(acc[0], acc[1], acc[2], 0.22)
                             } else if khov {
-                                if lt { color(0.88, 0.88, 0.92, 0.99) } else { color(0.24, 0.24, 0.26, 0.99) }
+                                btn_hov
                             } else {
-                                if lt { color(0.93, 0.93, 0.96, 0.99) } else { color(0.2275, 0.2275, 0.2275, 0.99) }
+                                btn_bg
                             },
                             None,
                         ) {
@@ -2998,9 +3457,59 @@ impl SettingsStudioRenderer {
                 }
                 _ => {
                     // ==================== TAB 6: СИСТЕМА И ЭКРАН ====================
-                    draw_sec(&mut y, "Монитор и привязка");
+                    draw_sec(&mut y, tr("Оформление и тема", "Appearance & Theme"));
+                    let cur_theme = if lk.from_host {
+                        match lk.theme {
+                            look::ThemeKind::Light => AppTheme::Light,
+                            look::ThemeKind::Black => AppTheme::Black,
+                            look::ThemeKind::Dark => AppTheme::Dark,
+                        }
+                    } else {
+                        cfg.theme
+                    };
+                    let theme_items: Vec<(&'static str, bool, StudioControl)> = AppTheme::ALL
+                        .iter()
+                        .copied()
+                        .map(|t| (t.label(), cur_theme == t, StudioControl::SetTheme(t)))
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        59,
+                        tr("Тема интерфейса", "Interface theme"),
+                        tr(
+                            "Общая цветовая схема для всех окон (Тёмная, Светлая или Чёрная OLED)",
+                            "Global color scheme across all windows (Dark, Light, or Black OLED)",
+                        ),
+                        cur_theme.label(),
+                        theme_items,
+                        &mut self.controls,
+                    );
+                    let mat_items: Vec<(&'static str, bool, StudioControl)> = AppMaterial::ALL
+                        .iter()
+                        .copied()
+                        .map(|m| (m.label(), cfg.window_material == m, StudioControl::SetMaterial(m)))
+                        .collect();
+                    draw_select_card(
+                        &mut y,
+                        58,
+                        tr("Материал фона", "Backdrop material"),
+                        tr(
+                            "Сплошной, Mica, Mica Alt, Acrylic или живое стекло HyperGlass (или авто из RustyFiles)",
+                            "Solid, Mica, Mica Alt, Acrylic, or live HyperGlass (or follow RustyFiles automatically)",
+                        ),
+                        cfg.window_material.label(),
+                        mat_items,
+                        &mut self.controls,
+                    );
+
+                    draw_sec(&mut y, tr("Монитор и привязка", "Monitor & Positioning"));
                     let mon_cnt = monitor_count.clamp(1, 4);
-                    let mon_labels = ["Монитор 1", "Монитор 2", "Монитор 3", "Монитор 4"];
+                    let mon_labels = [
+                        tr("Монитор 1", "Monitor 1"),
+                        tr("Монитор 2", "Monitor 2"),
+                        tr("Монитор 3", "Monitor 3"),
+                        tr("Монитор 4", "Monitor 4"),
+                    ];
                     let cur_mon_idx = cfg.monitor_index.saturating_sub(1).min(mon_cnt - 1);
                     let mon_items: Vec<(&'static str, bool, StudioControl)> = (0..mon_cnt)
                         .map(|i| {
@@ -3014,8 +3523,11 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         60,
-                        "Целевой монитор",
-                        "На каком экране отображается мини-плеер и полноэкранный режим",
+                        tr("Целевой монитор", "Target monitor"),
+                        tr(
+                            "На каком экране отображается мини-плеер и полноэкранный режим",
+                            "Display where the mini-player and fullscreen player appear",
+                        ),
                         mon_labels[cur_mon_idx],
                         mon_items,
                         &mut self.controls,
@@ -3023,21 +3535,24 @@ impl SettingsStudioRenderer {
                     draw_select_card(
                         &mut y,
                         61,
-                        "Режим позиционирования",
-                        "Привязка к краю экрана или свободное перетаскивание мышью",
+                        tr("Режим позиционирования", "Positioning mode"),
+                        tr(
+                            "Привязка к краю экрана или свободное перетаскивание мышью",
+                            "Snap to a screen edge or drag freely anywhere on screen",
+                        ),
                         if cfg.position_mode == PositionMode::Anchor {
-                            "Привязка к краю"
+                            tr("Привязка к краю", "Screen edge anchor")
                         } else {
-                            "Свободный (drag)"
+                            tr("Свободный (drag)", "Free drag")
                         },
                         vec![
                             (
-                                "Привязка к краю",
+                                tr("Привязка к краю", "Screen edge anchor"),
                                 cfg.position_mode == PositionMode::Anchor,
                                 StudioControl::SetPosMode(PositionMode::Anchor),
                             ),
                             (
-                                "Свободный (drag)",
+                                tr("Свободный (drag)", "Free drag"),
                                 cfg.position_mode == PositionMode::Free,
                                 StudioControl::SetPosMode(PositionMode::Free),
                             ),
@@ -3047,8 +3562,11 @@ impl SettingsStudioRenderer {
                     if cfg.position_mode == PositionMode::Free {
                         draw_toggle_card(
                             &mut y,
-                            "Зафиксировать позицию",
-                            "Блокирует случайное перетаскивание мини-плеера мышью в свободном режиме",
+                            tr("Зафиксировать позицию", "Lock free position"),
+                            tr(
+                                "Блокирует случайное перетаскивание мини-плеера мышью в свободном режиме",
+                                "Prevents accidental dragging when free positioning mode is active",
+                            ),
                             cfg.lock_free_position,
                             StudioControl::ToggleLockFreePos,
                             &mut self.controls,
@@ -3062,16 +3580,22 @@ impl SettingsStudioRenderer {
                         draw_select_card(
                             &mut y,
                             62,
-                            "Точка привязки",
-                            "Угол или сторона экрана, от которой отсчитываются отступы",
+                            tr("Точка привязки", "Anchor corner / edge"),
+                            tr(
+                                "Угол или сторона экрана, от которой отсчитываются отступы",
+                                "Screen corner or edge from which X/Y offsets are measured",
+                            ),
                             cfg.anchor.label(),
                             an_items,
                             &mut self.controls,
                         );
                         draw_slider_card(
                             &mut y,
-                            "Отступ по горизонтали (X)",
-                            "Смещение мини-плеера от выбранного края по оси X (0–200 px)",
+                            tr("Отступ по горизонтали (X)", "Horizontal offset (X)"),
+                            tr(
+                                "Смещение мини-плеера от выбранного края по оси X (0–200 px)",
+                                "Horizontal distance from the anchored edge (0–200 px)",
+                            ),
                             &format!("{} px", cfg.offset_x),
                             (cfg.offset_x as f32 / 200.0).clamp(0.0, 1.0),
                             SliderId::OffsetX,
@@ -3079,8 +3603,11 @@ impl SettingsStudioRenderer {
                         );
                         draw_slider_card(
                             &mut y,
-                            "Отступ по вертикали (Y)",
-                            "Смещение мини-плеера от выбранного края по оси Y (0–80 px)",
+                            tr("Отступ по вертикали (Y)", "Vertical offset (Y)"),
+                            tr(
+                                "Смещение мини-плеера от выбранного края по оси Y (0–80 px)",
+                                "Vertical distance from the anchored edge (0–80 px)",
+                            ),
                             &format!("{} px", cfg.offset_y),
                             (cfg.offset_y as f32 / 80.0).clamp(0.0, 1.0),
                             SliderId::OffsetY,
@@ -3111,7 +3638,9 @@ impl SettingsStudioRenderer {
                                     );
                                 }
                                 if let Some(ref tb) = title_b {
-                                    let nw: Vec<u16> = "Точная подгонка (±1 px)".encode_utf16().collect();
+                                    let nw: Vec<u16> = tr("Точная подгонка (±1 px)", "Pixel-perfect nudge (±1 px)")
+                                        .encode_utf16()
+                                        .collect();
                                     rt.DrawText(
                                         &nw,
                                         &self.lbl_fmt,
@@ -3176,41 +3705,56 @@ impl SettingsStudioRenderer {
                         }
                     }
 
-                    draw_sec(&mut y, "Поведение и автозапуск");
+                    draw_sec(&mut y, tr("Поведение и автозапуск", "System & Startup"));
                     draw_toggle_card(
                         &mut y,
-                        "Поверх панели задач",
-                        "Удерживает мини-плеер поверх панели задач RustyFiles и обычных окон",
+                        tr("Поверх панели задач", "Keep above taskbar"),
+                        tr(
+                            "Удерживает мини-плеер поверх панели задач RustyFiles и обычных окон",
+                            "Keeps the mini-player floating above the RustyFiles dock and standard windows",
+                        ),
                         cfg.force_topmost,
                         StudioControl::ToggleForceTopmost,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Скрывать в полноэкранных играх",
-                        "Автоматически прячет мини-плеер, если на том же мониторе открыта игра",
+                        tr("Скрывать в полноэкранных играх", "Hide in fullscreen games"),
+                        tr(
+                            "Автоматически прячет мини-плеер, если на том же мониторе открыта игра",
+                            "Automatically hides the mini-player while a fullscreen game runs on the same monitor",
+                        ),
                         cfg.hide_in_fullscreen,
                         StudioControl::ToggleFsHide,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Запускать вместе с Windows",
-                        "Добавляет Usagi Island в автозагрузку текущего пользователя",
+                        tr("Запускать вместе с Windows", "Start with Windows"),
+                        tr(
+                            "Добавляет Usagi Island в автозагрузку текущего пользователя",
+                            "Registers Usagi Island in current user startup (HKCU\\...\\Run)",
+                        ),
                         cfg.autostart,
                         StudioControl::ToggleAutostart,
                         &mut self.controls,
                     );
                     draw_toggle_card(
                         &mut y,
-                        "Аппаратное ускорение (GPU)",
-                        "Рендеринг через Direct3D 11 + DirectComposition (снижает нагрузку на ЦП; нужен перезапуск)",
+                        tr("Аппаратное ускорение (GPU)", "Hardware acceleration (GPU)"),
+                        tr(
+                            "Рендеринг через Direct3D 11 + DirectComposition (снижает нагрузку на ЦП; нужен перезапуск)",
+                            "Direct3D 11 + DirectComposition rendering (reduces CPU usage; restart required)",
+                        ),
                         cfg.gpu_acceleration,
                         StudioControl::ToggleGpuAcceleration,
                         &mut self.controls,
                     );
                     {
-                        let desc_txt = "Десктоп (Яндекс/Spotify): нажмите «Ярлыки» и перезапустите плеер. Браузер/PWA (SoundCloud): нажмите «Расширение» и загрузите папку в браузер.";
+                        let desc_txt = tr(
+                            "Десктоп (Яндекс/Spotify): нажмите «Ярлыки» и перезапустите плеер. Браузер/PWA (SoundCloud): нажмите «Расширение» и загрузите папку в браузер.",
+                            "Desktop (Yandex/Spotify): click 'Shortcuts' and restart your player. Browser/PWA (SoundCloud): click 'Extension' and load the unpacked folder.",
+                        );
                         let text_w = (pw - 16.0 - 14.0 - 224.0 - 12.0).max(80.0);
                         let desc_h = measure_desc_h(desc_txt, text_w);
                         let ch = (33.0 + desc_h + 13.0).max(66.0);
@@ -3250,12 +3794,16 @@ impl SettingsStudioRenderer {
                         for (rc, lbl, ctrl) in [
                             (
                                 btn_rc,
-                                self.bridge_patch_label.as_deref().unwrap_or("Ярлыки"),
+                                self.bridge_patch_label
+                                    .as_deref()
+                                    .unwrap_or_else(|| tr("Ярлыки", "Shortcuts")),
                                 StudioControl::PatchDesktopShortcuts,
                             ),
                             (
                                 ext_rc,
-                                self.bridge_ext_label.as_deref().unwrap_or("Расширение"),
+                                self.bridge_ext_label
+                                    .as_deref()
+                                    .unwrap_or_else(|| tr("Расширение", "Extension")),
                                 StudioControl::OpenExtensionFolder,
                             ),
                         ] {
@@ -3284,7 +3832,12 @@ impl SettingsStudioRenderer {
                             }
                             self.controls.push((rc, ctrl));
                         }
-                        let t_w: Vec<u16> = "Интеграция (Лайк, Shuffle, Repeat)".encode_utf16().collect();
+                        let t_w: Vec<u16> = tr(
+                            "Интеграция (Лайк, Shuffle, Repeat)",
+                            "Player Bridge (Like, Shuffle, Repeat)",
+                        )
+                        .encode_utf16()
+                        .collect();
                         let d_w: Vec<u16> = desc_txt.encode_utf16().collect();
                         if let Some(ref tb) = title_b {
                             rt.DrawText(
@@ -3316,7 +3869,10 @@ impl SettingsStudioRenderer {
             if !searching {
             y += 10.0;
             {
-                let desc_txt = "Параметры на этой вкладке вернутся к значениям по умолчанию; настройки других страниц не изменятся.";
+                let desc_txt = tr(
+                    "Параметры на этой вкладке вернутся к значениям по умолчанию; настройки других страниц не изменятся.",
+                    "Settings on this tab will be restored to defaults; other tabs remain untouched.",
+                );
                 let text_w = (pw - 16.0 - 14.0 - 116.0 - 12.0).max(80.0);
                 let desc_h = measure_desc_h(desc_txt, text_w);
                 let ch = (33.0 + desc_h + 13.0).max(62.0);
@@ -3349,9 +3905,12 @@ impl SettingsStudioRenderer {
                         bottom: btn_cy + 15.0,
                     };
                     if let Some(ref tb) = title_b {
-                        let tw: Vec<u16> = "Сбросить эту страницу к значениям по умолчанию"
-                            .encode_utf16()
-                            .collect();
+                        let tw: Vec<u16> = tr(
+                            "Сбросить эту страницу к значениям по умолчанию",
+                            "Reset this page to default values",
+                        )
+                        .encode_utf16()
+                        .collect();
                         rt.DrawText(
                             &tw,
                             &self.lbl_fmt,
@@ -3385,11 +3944,9 @@ impl SettingsStudioRenderer {
                     let bhov = is_hov(btn_rc);
                     if let Ok(bb) = rt.CreateSolidColorBrush(
                         &if bhov {
-                            color(0.90, 0.28, 0.32, 0.28)
-                        } else if lt {
-                            color(0.93, 0.93, 0.96, 1.0)
+                            color(0.90, 0.28, 0.32, if lt { 0.16 } else { 0.28 })
                         } else {
-                            color(0.2275, 0.2275, 0.2275, 1.0)
+                            btn_bg
                         },
                         None,
                     ) {
@@ -3407,7 +3964,7 @@ impl SettingsStudioRenderer {
                         );
                     }
                     if let Some(ref tb) = title_b {
-                        let bw: Vec<u16> = "Сбросить".encode_utf16().collect();
+                        let bw: Vec<u16> = tr("Сбросить", "Reset").encode_utf16().collect();
                         rt.DrawText(&bw, &self.chip_fmt, &btn_rc, tb, Default::default(), Default::default());
                     }
                     self.controls.push((btn_rc, StudioControl::ResetTab(self.active_tab)));
@@ -3432,7 +3989,7 @@ impl SettingsStudioRenderer {
             if self.max_scroll > 1.0 {
                 let sb_h = (view_h * (view_h / content_h)).clamp(32.0, view_h - 16.0);
                 let sb_y = view_top + (view_h - sb_h) * (self.scroll_y / self.max_scroll);
-                if let Ok(sbb) = rt.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 0.22), None) {
+                if let Ok(sbb) = rt.CreateSolidColorBrush(&scrollbar_col, None) {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {

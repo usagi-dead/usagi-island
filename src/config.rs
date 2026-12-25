@@ -3,6 +3,63 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::look::tr;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    #[default]
+    Dark,
+    Light,
+    Black,
+}
+
+impl AppTheme {
+    pub const ALL: [AppTheme; 3] = [AppTheme::Dark, AppTheme::Light, AppTheme::Black];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppTheme::Dark => tr("Тёмная", "Dark"),
+            AppTheme::Light => tr("Светлая", "Light"),
+            AppTheme::Black => tr("Чёрная (OLED)", "Black (OLED)"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppMaterial {
+    #[default]
+    Auto,
+    Mica,
+    MicaAlt,
+    Acrylic,
+    Solid,
+    Glass,
+}
+
+impl AppMaterial {
+    pub const ALL: [AppMaterial; 6] = [
+        AppMaterial::Auto,
+        AppMaterial::Mica,
+        AppMaterial::MicaAlt,
+        AppMaterial::Acrylic,
+        AppMaterial::Solid,
+        AppMaterial::Glass,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AppMaterial::Auto => tr("Авто (RustyFiles)", "Auto (RustyFiles)"),
+            AppMaterial::Mica => "Mica",
+            AppMaterial::MicaAlt => "Mica Alt",
+            AppMaterial::Acrylic => "Acrylic",
+            AppMaterial::Solid => tr("Сплошной", "Solid"),
+            AppMaterial::Glass => "HyperGlass (GPU only)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PositionMode {
@@ -33,12 +90,12 @@ impl AnchorEdge {
 
     pub fn label(self) -> &'static str {
         match self {
-            AnchorEdge::BottomLeft => "Снизу слева",
-            AnchorEdge::BottomCenter => "Снизу центр",
-            AnchorEdge::BottomRight => "Снизу справа",
-            AnchorEdge::TopLeft => "Сверху слева",
-            AnchorEdge::TopCenter => "Сверху центр",
-            AnchorEdge::TopRight => "Сверху справа",
+            AnchorEdge::BottomLeft => tr("Снизу слева", "Bottom left"),
+            AnchorEdge::BottomCenter => tr("Снизу центр", "Bottom center"),
+            AnchorEdge::BottomRight => tr("Снизу справа", "Bottom right"),
+            AnchorEdge::TopLeft => tr("Сверху слева", "Top left"),
+            AnchorEdge::TopCenter => tr("Сверху центр", "Top center"),
+            AnchorEdge::TopRight => tr("Сверху справа", "Top right"),
         }
     }
 }
@@ -107,9 +164,9 @@ impl VpnSplitMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            VpnSplitMode::Off => "Выкл (весь трафик)",
-            VpnSplitMode::ExcludeApps => "Исключить приложения",
-            VpnSplitMode::IncludeApps => "Только выбранные",
+            VpnSplitMode::Off => tr("Выкл (весь трафик)", "Off (all traffic)"),
+            VpnSplitMode::ExcludeApps => tr("Исключить приложения", "Exclude selected apps"),
+            VpnSplitMode::IncludeApps => tr("Только выбранные", "Only selected apps"),
         }
     }
 }
@@ -133,10 +190,10 @@ impl VpnBadgeStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            VpnBadgeStyle::FullBadge => "Щит + Текст + ●",
-            VpnBadgeStyle::IconText => "Щит + Текст",
-            VpnBadgeStyle::TextOnly => "Только текст",
-            VpnBadgeStyle::IconOnly => "Только щит",
+            VpnBadgeStyle::FullBadge => tr("Щит + Текст + ●", "Shield + Text + ●"),
+            VpnBadgeStyle::IconText => tr("Щит + Текст", "Shield + Text"),
+            VpnBadgeStyle::TextOnly => tr("Только текст", "Text only"),
+            VpnBadgeStyle::IconOnly => tr("Только щит", "Shield only"),
         }
     }
 }
@@ -166,13 +223,13 @@ impl PopupPlacement {
 
     pub fn label(self) -> &'static str {
         match self {
-            PopupPlacement::NearIsland => "Над плеером",
-            PopupPlacement::BottomLeft => "Снизу слева",
-            PopupPlacement::BottomCenter => "Снизу центр",
-            PopupPlacement::BottomRight => "Снизу справа",
-            PopupPlacement::TopLeft => "Сверху слева",
-            PopupPlacement::TopCenter => "Сверху центр",
-            PopupPlacement::TopRight => "Сверху справа",
+            PopupPlacement::NearIsland => tr("Над плеером", "Near mini-player"),
+            PopupPlacement::BottomLeft => tr("Снизу слева", "Bottom left"),
+            PopupPlacement::BottomCenter => tr("Снизу центр", "Bottom center"),
+            PopupPlacement::BottomRight => tr("Снизу справа", "Bottom right"),
+            PopupPlacement::TopLeft => tr("Сверху слева", "Top left"),
+            PopupPlacement::TopCenter => tr("Сверху центр", "Top center"),
+            PopupPlacement::TopRight => tr("Сверху справа", "Top right"),
         }
     }
 }
@@ -200,12 +257,12 @@ impl PopupAnimDir {
 
     pub fn label(self) -> &'static str {
         match self {
-            PopupAnimDir::Auto => "Авто",
-            PopupAnimDir::FromBottom => "Снизу",
-            PopupAnimDir::FromTop => "Сверху",
-            PopupAnimDir::FromLeft => "Слева",
-            PopupAnimDir::FromRight => "Справа",
-            PopupAnimDir::ScaleOnly => "Только зум",
+            PopupAnimDir::Auto => tr("Авто", "Auto"),
+            PopupAnimDir::FromBottom => tr("Снизу", "From bottom"),
+            PopupAnimDir::FromTop => tr("Сверху", "From top"),
+            PopupAnimDir::FromLeft => tr("Слева", "From left"),
+            PopupAnimDir::FromRight => tr("Справа", "From right"),
+            PopupAnimDir::ScaleOnly => tr("Только зум", "Zoom only"),
         }
     }
 }
@@ -239,7 +296,7 @@ impl AnimationProfile {
             AnimationProfile::MacOsSpring => "macOS Spring",
             AnimationProfile::FluidSmooth => "Fluid Smooth",
             AnimationProfile::Snappy => "Snappy",
-            AnimationProfile::Off => "Выкл",
+            AnimationProfile::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -265,11 +322,11 @@ impl VisualizerMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            VisualizerMode::Bars => "Столбики",
-            VisualizerMode::Mirrored => "Зеркальный",
-            VisualizerMode::Wave => "Гладкая волна",
-            VisualizerMode::SilkWaves => "Шёлковые волны",
-            VisualizerMode::Off => "Выкл",
+            VisualizerMode::Bars => tr("Столбики", "Bars"),
+            VisualizerMode::Mirrored => tr("Зеркальный", "Mirrored"),
+            VisualizerMode::Wave => tr("Гладкая волна", "Smooth wave"),
+            VisualizerMode::SilkWaves => tr("Шёлковые волны", "Silk waves"),
+            VisualizerMode::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -297,12 +354,12 @@ impl TaskbarVisPlacement {
 
     pub fn label(self) -> &'static str {
         match self {
-            TaskbarVisPlacement::InlineRight => "Справа",
-            TaskbarVisPlacement::BehindText => "За текстом",
-            TaskbarVisPlacement::FullCapsule => "За карточкой",
-            TaskbarVisPlacement::InsideCover => "Внутри фото",
-            TaskbarVisPlacement::AroundCover => "Вокруг фото",
-            TaskbarVisPlacement::Off => "Выкл",
+            TaskbarVisPlacement::InlineRight => tr("Справа", "Inline right"),
+            TaskbarVisPlacement::BehindText => tr("За текстом", "Behind text"),
+            TaskbarVisPlacement::FullCapsule => tr("За карточкой", "Full capsule"),
+            TaskbarVisPlacement::InsideCover => tr("Внутри фото", "Inside cover"),
+            TaskbarVisPlacement::AroundCover => tr("Вокруг фото", "Around cover"),
+            TaskbarVisPlacement::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -324,9 +381,9 @@ impl VisDirection {
 
     pub fn label(self) -> &'static str {
         match self {
-            VisDirection::LeftToRight => "Слева → направо",
-            VisDirection::CenterOut => "От центра",
-            VisDirection::RightToLeft => "Справа → налево",
+            VisDirection::LeftToRight => tr("Слева → направо", "Left → right"),
+            VisDirection::CenterOut => tr("От центра", "Center out"),
+            VisDirection::RightToLeft => tr("Справа → налево", "Right → left"),
         }
     }
 }
@@ -354,12 +411,12 @@ impl PopupVisPlacement {
 
     pub fn label(self) -> &'static str {
         match self {
-            PopupVisPlacement::InsideCover => "Внутри фото",
-            PopupVisPlacement::AroundCover => "За фото (Аура)",
-            PopupVisPlacement::InsideFluentCard => "В Fluent-карточке",
-            PopupVisPlacement::BelowCover => "Под фото",
-            PopupVisPlacement::FullCard => "За всей карточкой",
-            PopupVisPlacement::Off => "Выкл",
+            PopupVisPlacement::InsideCover => tr("Внутри фото", "Inside cover"),
+            PopupVisPlacement::AroundCover => tr("За фото (Аура)", "Around cover (Aura)"),
+            PopupVisPlacement::InsideFluentCard => tr("В Fluent-карточке", "Inside Fluent card"),
+            PopupVisPlacement::BelowCover => tr("Под фото", "Below cover"),
+            PopupVisPlacement::FullCard => tr("За всей карточкой", "Full card"),
+            PopupVisPlacement::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -434,10 +491,10 @@ impl ProgressBarStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            ProgressBarStyle::BottomLine => "Полоса снизу",
-            ProgressBarStyle::TopLine => "Полоса сверху",
-            ProgressBarStyle::BackgroundFill => "Заливка фона",
-            ProgressBarStyle::Off => "Выкл",
+            ProgressBarStyle::BottomLine => tr("Полоса снизу", "Bottom line"),
+            ProgressBarStyle::TopLine => tr("Полоса сверху", "Top line"),
+            ProgressBarStyle::BackgroundFill => tr("Заливка фона", "Background fill"),
+            ProgressBarStyle::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -501,9 +558,9 @@ impl FsCoverStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            FsCoverStyle::Square => "Квадратная",
-            FsCoverStyle::VinylDisc => "Виниловая пластинка",
-            FsCoverStyle::VinylSleeve => "Конверт с пластинкой (SoundCloud)",
+            FsCoverStyle::Square => tr("Квадратная", "Square"),
+            FsCoverStyle::VinylDisc => tr("Виниловая пластинка", "Vinyl disc"),
+            FsCoverStyle::VinylSleeve => tr("Конверт с пластинкой (SoundCloud)", "Vinyl sleeve (SoundCloud)"),
         }
     }
 }
@@ -529,11 +586,11 @@ impl VisFreqPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            VisFreqPreset::BassDrops => "Бас и дропы (Bass / Drops)",
-            VisFreqPreset::BeatPunch => "Ритм и бит (Beat Punch)",
-            VisFreqPreset::VocalMid => "Вокал и мелодия (Vocal)",
-            VisFreqPreset::Balanced => "Весь спектр (Balanced)",
-            VisFreqPreset::Custom => "Свой (вручную)",
+            VisFreqPreset::BassDrops => tr("Бас и дропы (Bass / Drops)", "Bass & Drops"),
+            VisFreqPreset::BeatPunch => tr("Ритм и бит (Beat Punch)", "Beat Punch"),
+            VisFreqPreset::VocalMid => tr("Вокал и мелодия (Vocal)", "Vocals & Melody"),
+            VisFreqPreset::Balanced => tr("Весь спектр (Balanced)", "Full Spectrum (Balanced)"),
+            VisFreqPreset::Custom => tr("Свой (вручную)", "Custom (manual)"),
         }
     }
 }
@@ -551,9 +608,9 @@ impl MiniLikePos {
     pub const ALL: [MiniLikePos; 3] = [MiniLikePos::Off, MiniLikePos::Left, MiniLikePos::Right];
     pub fn label(self) -> &'static str {
         match self {
-            MiniLikePos::Off => "Выкл",
-            MiniLikePos::Left => "Слева от управления",
-            MiniLikePos::Right => "Справа от управления",
+            MiniLikePos::Off => tr("Выкл", "Off"),
+            MiniLikePos::Left => tr("Слева от управления", "Left of controls"),
+            MiniLikePos::Right => tr("Справа от управления", "Right of controls"),
         }
     }
 }
@@ -575,9 +632,9 @@ impl PopupVolumeStyle {
 
     pub fn label(self) -> &'static str {
         match self {
-            PopupVolumeStyle::BarBottom => "Полоса снизу",
-            PopupVolumeStyle::HoverButton => "Кнопка (слайдер вверх)",
-            PopupVolumeStyle::Off => "Выкл",
+            PopupVolumeStyle::BarBottom => tr("Полоса снизу", "Bottom bar"),
+            PopupVolumeStyle::HoverButton => tr("Кнопка (слайдер вверх)", "Hover button (vertical slider)"),
+            PopupVolumeStyle::Off => tr("Выкл", "Off"),
         }
     }
 }
@@ -626,6 +683,8 @@ pub struct AppConfig {
     pub dynamic_cover_tint: bool,
     pub marquee_titles: bool,
     pub light_theme: bool,
+    pub theme: AppTheme,
+    pub window_material: AppMaterial,
     pub popup_blur: bool,
     pub popup_border: bool,
     pub autostart: bool,
@@ -713,13 +772,13 @@ impl Default for AppConfig {
             monitor_index: 1,
             position_mode: PositionMode::Anchor,
             anchor: AnchorEdge::BottomLeft,
-            offset_x: 0,
-            offset_y: 2,
+            offset_x: 3,
+            offset_y: 3,
             free_x: 64,
             free_y: 1020,
             lock_free_position: false,
             force_topmost: true,
-            hide_in_fullscreen: true,
+            hide_in_fullscreen: false,
 
             style: VisualStyle::UsagiSignature,
             popup_layout: PopupLayout::WindhawkCard,
@@ -749,9 +808,11 @@ impl Default for AppConfig {
             dynamic_cover_tint: true,
             marquee_titles: true,
             light_theme: false,
+            theme: AppTheme::Dark,
+            window_material: AppMaterial::Auto,
             popup_blur: true,
             popup_border: true,
-            autostart: true,
+            autostart: false,
             gpu_acceleration: true,
             auto_check_updates: true,
             update_repo: "usagi-dead/usagi-island".to_string(),
@@ -901,11 +962,14 @@ impl AppConfig {
                 self.opacity = 1.0;
                 self.show_border = false;
                 self.border_opacity = 0.10;
-                self.cover_glow_strength = 0.28;
+                self.cover_glow_strength = 0.30;
                 self.show_progress_bar = true;
                 self.progress_bar_style = ProgressBarStyle::BackgroundFill;
                 self.mini_vinyl = true;
-                self.mini_like_pos = MiniLikePos::Left;
+                self.mini_like_pos = MiniLikePos::Right;
+                self.mini_like_always_visible = true;
+                self.mini_vis_clip_capsule = false;
+                self.mini_vis_bleed_y = 3.0;
                 self.popup_vinyl = false;
                 self.progress_glow = true;
                 self.popup_progress_glow = true;
@@ -929,11 +993,11 @@ impl AppConfig {
                 self.popup_vis_placement = PopupVisPlacement::InsideFluentCard;
                 self.popup_vis_mode = VisualizerMode::Wave;
                 self.popup_vis_height = 120.0;
-                self.vis_sensitivity = 1.30;
-                self.mini_vis_gain = 2.00;
+                self.vis_sensitivity = 1.25;
+                self.mini_vis_gain = 2.50;
                 self.popup_vis_gain = 1.50;
-                self.fs_vis_gain = 1.0;
-                self.vis_smoothing = 0.895;
+                self.fs_vis_gain = 0.90;
+                self.vis_smoothing = 0.875;
                 self.vis_low_freq = 0.02;
                 self.vis_high_freq = 0.45;
                 self.vis_freq_preset = VisFreqPreset::BeatPunch;
@@ -941,7 +1005,8 @@ impl AppConfig {
                 self.gpu_acceleration = true;
                 self.fs_layout = FullscreenLayout::SplitWide;
                 self.fs_cover_style = FsCoverStyle::VinylSleeve;
-                self.fs_cover_size = 460;
+                self.fs_vinyl_retract_on_pause = true;
+                self.fs_cover_size = 500;
                 self.fs_vis_mode = VisualizerMode::SilkWaves;
                 self.fs_vis_height = 64.0;
                 self.fs_bass_pulse = 1.5;
@@ -1046,7 +1111,11 @@ impl AppConfig {
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&text) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&text) {
+                if cfg.light_theme && cfg.theme == AppTheme::Dark && !text.contains("\"theme\"") {
+                    cfg.theme = AppTheme::Light;
+                }
+                cfg.light_theme = cfg.theme == AppTheme::Light;
                 return cfg;
             }
         }

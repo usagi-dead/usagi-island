@@ -2,3 +2,5 @@
 /dist
 *.log
 uia_dump.txt
+
+tools/dlltool/target/

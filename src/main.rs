@@ -6,6 +6,7 @@ mod config;
 mod hd_cover;
 mod hotkeys;
 mod icons;
+mod look;
 mod media;
 mod menu_window;
 mod player_bridge;
@@ -653,6 +654,7 @@ fn execute_sync_island() {
 }
 
 fn execute_open_studio() {
+    let mut studio_is_gpu = false;
     let target = APP.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
@@ -666,9 +668,18 @@ fn execute_open_studio() {
         let y = mon.top + ((mon.bottom - mon.top) - ph) / 2;
         app.studio_visible = true;
         app.studio_recording_hk = None;
+        studio_is_gpu = app.studio_renderer.surface.is_gpu();
         Some((app.hwnd_studio, x, y, pw, ph))
     });
     if let Some((h_studio, x, y, pw, ph)) = target {
+        let mat = look::apply_window_material(h_studio, &look::now(), studio_is_gpu);
+        APP.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(a) = b.as_mut() {
+                    a.studio_renderer.material_active = mat;
+                }
+            }
+        });
         unsafe {
             let _ = ShowWindow(h_studio, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             let _ = SetWindowPos(
@@ -699,6 +710,7 @@ fn execute_close_studio() {
         Some(app.hwnd_studio)
     });
     if let Some(h_studio) = h_opt {
+        look::detach_window_material(h_studio);
         unsafe {
             let _ = ShowWindow(h_studio, SW_HIDE);
         }
@@ -923,9 +935,12 @@ fn add_tray_icon(hwnd: HWND) {
                 .unwrap_or_default(),
             ..Default::default()
         };
-        let tip: Vec<u16> = "Usagi Island — ЛКМ настройки / ПКМ меню"
-            .encode_utf16()
-            .collect();
+        let tip: Vec<u16> = look::tr(
+            "Usagi Island — ЛКМ настройки / ПКМ меню",
+            "Usagi Island — Left-click Settings / Right-click Menu",
+        )
+        .encode_utf16()
+        .collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
@@ -1355,18 +1370,41 @@ unsafe extern "system" fn island_wnd_proc(
             execute_open_menu();
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+            remove_tray_icon(hwnd);
+            unregister_all(hwnd);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_RENDER {
                 render_tick();
             } else if wparam.0 == TIMER_TOPMOST {
                 enforce_topmost_above_dock_safe();
             } else if wparam.0 == TIMER_SLOW {
+                let look_changed = look::poll_changed();
                 let mut show_change: Option<bool> = None;
+                let mut studio_mat_refresh: Option<(HWND, bool)> = None;
                 APP.with(|cell| {
                     let Ok(mut borrow) = cell.try_borrow_mut() else {
                         return;
                     };
                     let Some(app) = borrow.as_mut() else { return };
+
+                    if let Some(ref nl) = look_changed {
+                        if nl.from_host {
+                            app.cfg.theme = match nl.theme {
+                                look::ThemeKind::Light => config::AppTheme::Light,
+                                look::ThemeKind::Black => config::AppTheme::Black,
+                                look::ThemeKind::Dark => config::AppTheme::Dark,
+                            };
+                            app.cfg.light_theme = nl.theme.is_light();
+                        }
+                        if app.studio_visible {
+                            studio_mat_refresh =
+                                Some((app.hwnd_studio, app.studio_renderer.surface.is_gpu()));
+                        }
+                    }
 
                     if app.cfg.enable_vpn {
                         app.vpn_connected = vpn::is_vpn_connected_cached();
@@ -1444,6 +1482,16 @@ unsafe extern "system" fn island_wnd_proc(
                         show_change = Some(!app.hidden_by_fs);
                     }
                 });
+                if let Some((h_st, is_gpu)) = studio_mat_refresh {
+                    let mat = look::apply_window_material(h_st, &look::now(), is_gpu);
+                    APP.with(|cell| {
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(a) = b.as_mut() {
+                                a.studio_renderer.material_active = mat;
+                            }
+                        }
+                    });
+                }
                 if let Some(vis) = show_change {
                     let _ = ShowWindow(hwnd, if vis { SW_SHOWNOACTIVATE } else { SW_HIDE });
                 }
@@ -1762,8 +1810,6 @@ unsafe extern "system" fn island_wnd_proc(
                             });
                         }
                         HitZone::Vpn => {
-                            let exe = app.cfg.vpn_exe_path.clone();
-                            let conf = app.cfg.vpn_conf_path.clone();
                             let cfg_clone = app.cfg.clone();
                             std::thread::spawn(move || vpn::toggle_vpn_with_cfg(&cfg_clone));
                         }
@@ -2596,8 +2642,24 @@ app.studio_renderer.target_scroll_y = 0.0;
                         app.cfg.hide_when_no_media = !app.cfg.hide_when_no_media;
                         let _ = app.cfg.save();
                     }
-                    StudioControl::ToggleLightTheme => {
-                        app.cfg.light_theme = !app.cfg.light_theme;
+                    StudioControl::SetTheme(t) => {
+                        app.cfg.theme = t;
+                        app.cfg.light_theme = t == config::AppTheme::Light;
+                        look::set_user_theme(t);
+                        if app.cfg.window_material != config::AppMaterial::Auto {
+                            look::set_user_material(app.cfg.window_material);
+                        }
+                        let is_gpu = app.studio_renderer.surface.is_gpu();
+                        app.studio_renderer.material_active =
+                            look::apply_window_material(app.hwnd_studio, &look::now(), is_gpu);
+                        let _ = app.cfg.save();
+                    }
+                    StudioControl::SetMaterial(m) => {
+                        app.cfg.window_material = m;
+                        look::set_user_material(m);
+                        let is_gpu = app.studio_renderer.surface.is_gpu();
+                        app.studio_renderer.material_active =
+                            look::apply_window_material(app.hwnd_studio, &look::now(), is_gpu);
                         let _ = app.cfg.save();
                     }
                     StudioControl::ToggleFsVinylRetractOnPause => {
@@ -3138,8 +3200,6 @@ unsafe extern "system" fn menu_wnd_proc(
                         let _ = app.cfg.save();
                     }
                     MenuAction::ToggleVpn => {
-                        let exe = app.cfg.vpn_exe_path.clone();
-                        let conf = app.cfg.vpn_conf_path.clone();
                         let cfg_clone = app.cfg.clone();
                         std::thread::spawn(move || vpn::toggle_vpn_with_cfg(&cfg_clone));
                     }
@@ -3172,8 +3232,35 @@ unsafe extern "system" fn menu_wnd_proc(
 }
 
 fn main() {
+    let cli = look::parse_cli_args();
+    if cli.uninstall {
+        // RustyFiles Rule 5 ("Undoes itself"): runs before single-instance check,
+        // removes Windows Run entry, reverts any desktop shortcut CDP flags, and closes running instance.
+        apply_autostart_registry(false);
+        bridge::unpatch_desktop_shortcuts();
+        unsafe {
+            if let Ok(hwnd) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+                w!("UsagiIslandBarV3"),
+                None,
+            ) {
+                if !hwnd.is_invalid() {
+                    let _ = PostMessageW(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+        return;
+    }
+
+    look::init(cli);
+
     unsafe {
-        // Prevent launching multiple overlapping instances of Usagi Island
+        // Prevent launching multiple overlapping instances of Usagi Island.
+        // If already running (e.g. user clicked "Open" in RustyFiles), open Settings Studio in the running instance!
         let _single_instance_mutex =
             windows::Win32::System::Threading::CreateMutexW(
                 None,
@@ -3183,6 +3270,14 @@ fn main() {
         if windows::Win32::Foundation::GetLastError()
             == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
         {
+            if let Ok(hwnd) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+                w!("UsagiIslandBarV3"),
+                None,
+            ) {
+                if !hwnd.is_invalid() {
+                    let _ = PostMessageW(hwnd, WM_OPEN_STUDIO_ASYNC, WPARAM(0), LPARAM(0));
+                }
+            }
             return;
         }
 
@@ -3190,6 +3285,10 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let app_icon = LoadIconW(hinst, PCWSTR(1 as *const u16))
+            .ok()
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+            .unwrap_or_default();
 
         let island_cls = w!("UsagiIslandBarV3");
         let player_cls = w!("UsagiIslandPlayerV3");
@@ -3209,6 +3308,8 @@ fn main() {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(proc),
                 hInstance: hinst.into(),
+                hIcon: app_icon,
+                hIconSm: app_icon,
                 hCursor: cursor,
                 lpszClassName: name,
                 ..Default::default()
@@ -3216,7 +3317,21 @@ fn main() {
             RegisterClassExW(&wc);
         }
 
-        let cfg = AppConfig::load();
+        let mut cfg = AppConfig::load();
+        let lk_init = look::now();
+        if lk_init.from_host {
+            cfg.theme = match lk_init.theme {
+                look::ThemeKind::Light => config::AppTheme::Light,
+                look::ThemeKind::Black => config::AppTheme::Black,
+                look::ThemeKind::Dark => config::AppTheme::Dark,
+            };
+            cfg.light_theme = lk_init.theme.is_light();
+        } else {
+            look::set_user_theme(cfg.theme);
+        }
+        if cfg.window_material != config::AppMaterial::Auto {
+            look::set_user_material(cfg.window_material);
+        }
         FORCE_TOPMOST_FLAG.store(cfg.force_topmost, Ordering::Relaxed);
 
         let Ok(renderer) = IslandRenderer::new(cfg.gpu_acceleration) else {
@@ -3330,7 +3445,7 @@ fn main() {
         let media = MediaController::start();
         let bridge = bridge::MediaBridge::start();
         let updater_state = updater::UpdaterState::new();
-        if cfg.auto_check_updates {
+        if cfg.auto_check_updates && !look::is_managed_by_rustyfiles() {
             let repo_bg = cfg.update_repo.clone();
             let upd_bg = updater_state.clone();
             std::thread::spawn(move || {

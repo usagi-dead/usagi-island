@@ -62,6 +62,7 @@ use crate::config::{
     VpnBadgeStyle,
 };
 use crate::icons::VectorIcons;
+use crate::look::{self, tr};
 use crate::media::MediaState;
 use crate::visualizer::NUM_BARS;
 
@@ -1370,7 +1371,14 @@ impl IslandRenderer {
         };
         let base_a = cfg.opacity.clamp(0.35, 1.0);
 
-        if cfg.light_theme {
+        let lk = look::now();
+        let is_black = cfg.theme == crate::config::AppTheme::Black || (lk.from_host && lk.theme.is_black());
+
+        if is_black {
+            if let Ok(bg) = rt.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, base_a), None) {
+                rt.FillRoundedRectangle(&rr, &bg);
+            }
+        } else if cfg.light_theme {
             // Crisp Light Theme surface for ALL presets (#F5F5F7 base with subtle preset character)
             let bg_c = match cfg.style {
                 VisualStyle::ImmersiveGlow => color(
@@ -1661,7 +1669,12 @@ impl IslandRenderer {
                 [0.52, 0.72, 0.88]
             }
         } else {
-            [0.88, 0.72, 0.65]
+            let lk = look::now();
+            if lk.from_host {
+                lk.accent.rgb_f32()
+            } else {
+                [0.88, 0.72, 0.65]
+            }
         };
         let target_sec = if cfg.dynamic_cover_tint && media.has_session {
             if self.cover_bitmap.is_some() {
@@ -2729,9 +2742,9 @@ impl IslandRenderer {
                 let artist_str = if media.has_session && !media.artist.is_empty() {
                     media.artist.as_str()
                 } else if media.has_session {
-                    "На паузе"
+                    tr("На паузе", "Paused")
                 } else {
-                    "Ожидание медиа"
+                    tr("Ожидание медиа", "Waiting for media")
                 };
 
                 let avail_w = (text_right - text_left).max(10.0);
@@ -2871,7 +2884,7 @@ impl IslandRenderer {
                                     }
                                 }
                                 let pct_txt = if muted {
-                                    "Выкл".to_string()
+                                    tr("Выкл", "Mute").to_string()
                                 } else {
                                     format!("{}%", (v * 100.0).round() as i32)
                                 };
@@ -2942,7 +2955,11 @@ impl IslandRenderer {
                                 };
                                 let hsz = 15.0 + if liked { self.hud_burst * 3.0 } else { 0.0 };
                                 icons.draw_heart(factory, rt, icon_r, hsz, liked, hc);
-                                let lbl = if liked { "В избранном" } else { "Убрано" };
+                                let lbl = if liked {
+                                    tr("В избранном", "Liked")
+                                } else {
+                                    tr("Убрано", "Unliked")
+                                };
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 if let Ok(tb) = rt.CreateSolidColorBrush(
                                     &color(fg_h, fg_h, fg_h, 0.96 * hud_alpha),
@@ -2971,9 +2988,9 @@ impl IslandRenderer {
                                 };
                                 icons.draw_shuffle(factory, rt, icon_r, 15.0, sc);
                                 let lbl = if on {
-                                    "Перемешивание: Вкл"
+                                    tr("Перемешивание: Вкл", "Shuffle: On")
                                 } else {
-                                    "Перемешивание: Выкл"
+                                    tr("Перемешивание: Выкл", "Shuffle: Off")
                                 };
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 if let Ok(tb) = rt.CreateSolidColorBrush(
@@ -3003,9 +3020,9 @@ impl IslandRenderer {
                                 };
                                 icons.draw_repeat(factory, rt, icon_r, 15.0, rc);
                                 let lbl = match mode {
-                                    1 => "Повтор: Плейлист",
-                                    2 => "Повтор: Трек",
-                                    _ => "Повтор: Выкл",
+                                    1 => tr("Повтор: Плейлист", "Repeat: All"),
+                                    2 => tr("Повтор: Трек", "Repeat: Track"),
+                                    _ => tr("Повтор: Выкл", "Repeat: Off"),
                                 };
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 if let Ok(tb) = rt.CreateSolidColorBrush(

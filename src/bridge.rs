@@ -753,6 +753,35 @@ Write-Output $count
         .unwrap_or(0)
 }
 
+/// Reverts any `--remote-debugging-port=9222/9223/9224` flags added to desktop `.lnk` shortcuts during `--uninstall`.
+pub fn unpatch_desktop_shortcuts() {
+    let ps = r#"
+$wsh = New-Object -ComObject WScript.Shell
+$dirs = @(
+    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+    "$env:USERPROFILE\Desktop",
+    "$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs",
+    "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+)
+foreach ($d in $dirs) {
+    if (-not (Test-Path $d)) { continue }
+    Get-ChildItem -Path $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            $sc = $wsh.CreateShortcut($_.FullName)
+            if ($sc.Arguments -match '--remote-debugging-port=(9222|9223|9224)') {
+                $sc.Arguments = ($sc.Arguments -replace '\s*--remote-debugging-port=(9222|9223|9224)', '').Trim()
+                $sc.Save()
+            }
+        } catch {}
+    }
+}
+"#;
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 /// Extracts the built-in browser extension + Russian setup guide to `%APPDATA%\UsagiIsland\browser-extension`,
 /// copies the folder path to clipboard, and opens Explorer so the user can install it in 2 clicks.
 pub fn install_extension_helper() -> String {
