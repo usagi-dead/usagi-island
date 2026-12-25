@@ -1,0 +1,90 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary, embed icon, and package RustyFiles zip
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $tagVer = $env:GITHUB_REF -replace '^refs/tags/v', ''
+            if ($tagVer -ne $ver) {
+              throw "Tag v$tagVer does not match Cargo.toml version $ver"
+            }
+          }
+
+          cargo build --release
+          .\embed-icon.ps1 -ExePath "target\release\usagi-island.exe" -IcoPath "logo.ico"
+
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          Copy-Item "target\release\usagi-island.exe" "dist\usagi-island.exe" -Force
+
+          $zipName = "usagi-island-$ver-x64.zip"
+          $zipPath = "dist\$zipName"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "dist\usagi-island.exe" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $sha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $zipPath).Length
+
+          $entry = [ordered]@{
+            id = "usagi-island"
+            name = "Usagi Island"
+            version = $ver
+            license = "MIT"
+            by = "community"
+            author = "usagi-dead"
+            experimental = $true
+            source = "https://github.com/usagi-dead/usagi-island"
+            files = [ordered]@{
+              x64 = [ordered]@{
+                url = "https://github.com/usagi-dead/usagi-island/releases/download/v$ver/$zipName"
+                sha256 = $sha
+                size = $size
+              }
+            }
+            uninstall = "--uninstall"
+            icon = "https://raw.githubusercontent.com/usagi-dead/usagi-island/v$ver/assets/usagi-island-256.png"
+            summary = "macOS-style Dynamic Island media player, live WASAPI visualizer, and WireGuard/WireSock VPN toggle."
+            description = "Native Direct2D/DirectComposition floating media island with Expanded and Fullscreen players, live WASAPI audio spectrum visualizers, album art accent tinting, and one-click WireGuard / AmneziaWG / WireSock VPN toggle. Follows RustyFiles look.json (theme, palette, accent, font, text size, language, and HyperGlass/Mica/Acrylic materials). Network traffic: optional localhost WebSocket/CDP bridge for browser/desktop players and optional GitHub Releases check in standalone mode (disabled when installed via RustyFiles)."
+            usage = "Starts automatically on the taskbar. Left-click the media pill for the expanded player, right-click or click the tray icon for Usagi Studio settings, and click the VPN pill to toggle your WireGuard/WireSock tunnel."
+          }
+          $entry | ConvertTo-Json -Depth 6 | Set-Content -Path "dist\addons-entry.json" -Encoding UTF8
+          Write-Host "Packaged $zipName (SHA256: $sha, Size: $size bytes)"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: usagi-island-release
+          path: |
+            dist/usagi-island.exe
+            dist/usagi-island-*-x64.zip
+            dist/addons-entry.json
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/usagi-island-*-x64.zip
+            dist/usagi-island.exe
+            dist/addons-entry.json
+            assets/usagi-island-256.png
+          generate_release_notes: true
