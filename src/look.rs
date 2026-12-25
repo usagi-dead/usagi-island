@@ -384,7 +384,7 @@ pub fn poll_changed() -> Option<Rc<Look>> {
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|m| Some((m.modified().ok()?, m.len())));
     let prev = SEEN.with(|s| *s.borrow());
-    if stamp == prev && stamp.is_some() {
+    if stamp == prev {
         return None;
     }
     SEEN.with(|s| *s.borrow_mut() = stamp);

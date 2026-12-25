@@ -490,7 +490,11 @@ impl SettingsStudioRenderer {
             } else if lk.from_host {
                 if translucent {
                     let a = if lk.material == Material::Glass {
-                        (lk.surface_wash * 0.48).clamp(0.08, 0.28)
+                        if lt {
+                            (lk.surface_wash * 0.24).clamp(0.06, 0.14)
+                        } else {
+                            (lk.surface_wash * 0.48).clamp(0.08, 0.28)
+                        }
                     } else {
                         lk.window.alpha.clamp(0.18, 0.55)
                     };
@@ -515,10 +519,17 @@ impl SettingsStudioRenderer {
             let side_w = 214.0f32;
             let side_bg_col = if is_black {
                 color(0.03, 0.03, 0.03, 1.0)
+            } else if translucent {
+                let mut c = lk.sidebar.d2d();
+                if c.a > 0.35 {
+                    c = if lt {
+                        color(1.0, 1.0, 1.0, 0.22)
+                    } else {
+                        color(0.0, 0.0, 0.0, 0.18)
+                    };
+                }
+                c
             } else if lk.from_host {
-                if translucent {
-                    lk.sidebar.d2d()
-                } else {
                     let mut c = lk.sidebar.d2d();
                     if c.a < 0.05 {
                         c = if lt {
@@ -530,7 +541,6 @@ impl SettingsStudioRenderer {
                         c.a = 1.0;
                     }
                     c
-                }
             } else if lt {
                 color(0.918, 0.918, 0.928, 1.0)
             } else {
@@ -556,7 +566,11 @@ impl SettingsStudioRenderer {
             if translucent {
                 let mut content_c = lk.content.d2d();
                 if lk.material == Material::Glass {
-                    content_c.a = (lk.surface_wash * 0.52).clamp(0.10, 0.28);
+                    content_c.a = if lt {
+                        (lk.surface_wash * 0.26).clamp(0.06, 0.16)
+                    } else {
+                        (lk.surface_wash * 0.52).clamp(0.10, 0.28)
+                    };
                 } else {
                     content_c.a = content_c.a.min(0.45);
                 }
@@ -1186,7 +1200,7 @@ impl SettingsStudioRenderer {
                         color(0.07, 0.07, 0.07, 0.99 * tab_ease)
                     } else if translucent {
                         if lt {
-                            color(1.0, 1.0, 1.0, 0.44 * tab_ease)
+                            color(1.0, 1.0, 1.0, 0.32 * tab_ease)
                         } else {
                             color(1.0, 1.0, 1.0, 0.065 * tab_ease)
                         }
@@ -1790,17 +1804,21 @@ impl SettingsStudioRenderer {
                     }
                     if let Ok(cbr) = rt.CreateSolidColorBrush(
                         &if open_sel == Some(id) {
-                            color(acc[0], acc[1], acc[2], 0.85)
+                            if lt {
+                                color(0.0, 0.0, 0.0, 0.28)
+                            } else {
+                                color(1.0, 1.0, 1.0, 0.24)
+                            }
                         } else {
-                            color(1.0, 1.0, 1.0, 0.11)
+                            btn_br
                         },
                         None,
                     ) {
                         rt.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: combo_rc,
-                                radiusX: 5.0,
-                                radiusY: 5.0,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
                             },
                             &cbr,
                             1.0,
@@ -1822,24 +1840,40 @@ impl SettingsStudioRenderer {
                             Default::default(),
                             Default::default(),
                         );
-                        // Crisp WinUI 3 vector chevron (rotates up when open)
-                        let cx = combo_rc.right - 14.0;
-                        let is_open = open_sel == Some(id);
-                        let dy = if is_open { -2.2 } else { 2.2 };
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: cx - 4.0, y: cy - dy },
-                            D2D_POINT_2F { x: cx, y: cy + dy },
-                            tb,
-                            1.35,
-                            None,
-                        );
-                        rt.DrawLine(
-                            D2D_POINT_2F { x: cx, y: cy + dy },
-                            D2D_POINT_2F { x: cx + 4.0, y: cy - dy },
-                            tb,
-                            1.35,
-                            None,
-                        );
+                        // RustyFiles-style double chevron (up + down)
+                        let cx = combo_rc.right - 13.0;
+                        if let Ok(ch_b) = rt.CreateSolidColorBrush(&icon_muted, None) {
+                            // Top chevron (^)
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx - 3.2, y: cy - 1.8 },
+                                D2D_POINT_2F { x: cx, y: cy - 4.8 },
+                                &ch_b,
+                                1.25,
+                                None,
+                            );
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx, y: cy - 4.8 },
+                                D2D_POINT_2F { x: cx + 3.2, y: cy - 1.8 },
+                                &ch_b,
+                                1.25,
+                                None,
+                            );
+                            // Bottom chevron (v)
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx - 3.2, y: cy + 1.8 },
+                                D2D_POINT_2F { x: cx, y: cy + 4.8 },
+                                &ch_b,
+                                1.25,
+                                None,
+                            );
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx, y: cy + 4.8 },
+                                D2D_POINT_2F { x: cx + 3.2, y: cy + 1.8 },
+                                &ch_b,
+                                1.25,
+                                None,
+                            );
+                        }
                     }
                     ctrls.push((combo_rc, StudioControl::ToggleSelect(id)));
                     if open_sel == Some(id) {
@@ -3484,23 +3518,25 @@ impl SettingsStudioRenderer {
                         theme_items,
                         &mut self.controls,
                     );
-                    let mat_items: Vec<(&'static str, bool, StudioControl)> = AppMaterial::ALL
-                        .iter()
-                        .copied()
-                        .map(|m| (m.label(), cfg.window_material == m, StudioControl::SetMaterial(m)))
-                        .collect();
-                    draw_select_card(
-                        &mut y,
-                        58,
-                        tr("Материал фона", "Backdrop material"),
-                        tr(
-                            "Сплошной, Mica, Mica Alt, Acrylic или живое стекло HyperGlass (или авто из RustyFiles)",
-                            "Solid, Mica, Mica Alt, Acrylic, or live HyperGlass (or follow RustyFiles automatically)",
-                        ),
-                        cfg.window_material.label(),
-                        mat_items,
-                        &mut self.controls,
-                    );
+                    if !is_black {
+                        let mat_items: Vec<(&'static str, bool, StudioControl)> = AppMaterial::ALL
+                            .iter()
+                            .copied()
+                            .map(|m| (m.label(), cfg.window_material == m, StudioControl::SetMaterial(m)))
+                            .collect();
+                        draw_select_card(
+                            &mut y,
+                            58,
+                            tr("Материал фона", "Backdrop material"),
+                            tr(
+                                "Сплошной, Mica, Mica Alt, Acrylic или живое стекло HyperGlass (или авто из RustyFiles)",
+                                "Solid, Mica, Mica Alt, Acrylic, or live HyperGlass (or follow RustyFiles automatically)",
+                            ),
+                            cfg.window_material.label(),
+                            mat_items,
+                            &mut self.controls,
+                        );
+                    }
 
                     draw_sec(&mut y, tr("Монитор и привязка", "Monitor & Positioning"));
                     let mon_cnt = monitor_count.clamp(1, 4);
@@ -3808,13 +3844,7 @@ impl SettingsStudioRenderer {
                             ),
                         ] {
                             let bhov = is_hov(rc);
-                            let bcol = if bhov {
-                                color(acc[0], acc[1], acc[2], if lt { 0.16 } else { 0.30 })
-                            } else if lt {
-                                color(0.95, 0.95, 0.97, 1.0)
-                            } else {
-                                color(0.2275, 0.2275, 0.2275, 1.0)
-                            };
+                            let bcol = if bhov { btn_hov } else { btn_bg };
                             let b_rr = D2D1_ROUNDED_RECT {
                                 rect: rc,
                                 radiusX: 6.0,
@@ -4026,18 +4056,20 @@ impl SettingsStudioRenderer {
                     bottom: menu_top + menu_h,
                 };
                 if let Ok(mbg) = rt.CreateSolidColorBrush(
-                    &if lt {
-                        color(1.0, 1.0, 1.0, 0.99 * dd_ease)
+                    &if is_black {
+                        color(0.08, 0.08, 0.09, 0.99 * dd_ease)
+                    } else if lt {
+                        color(0.99, 0.99, 1.0, 0.99 * dd_ease)
                     } else {
-                        color(0.215, 0.215, 0.215, 0.99 * dd_ease)
+                        color(0.145, 0.145, 0.155, 0.99 * dd_ease)
                     },
                     None,
                 ) {
                     rt.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: menu_rc,
-                            radiusX: 6.0,
-                            radiusY: 6.0,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
                         },
                         &mbg,
                     );
@@ -4053,8 +4085,8 @@ impl SettingsStudioRenderer {
                     rt.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: menu_rc,
-                            radiusX: 6.0,
-                            radiusY: 6.0,
+                            radiusX: 8.0,
+                            radiusY: 8.0,
                         },
                         &mbr,
                         1.0,
@@ -4117,19 +4149,21 @@ impl SettingsStudioRenderer {
                     }
                     if is_sel {
                         if let Some(ref vb) = val_b {
-                            let cw: Vec<u16> = "✓".encode_utf16().collect();
-                            rt.DrawText(
-                                &cw,
-                                &self.val_fmt,
-                                &D2D_RECT_F {
-                                    left: irc.right - 24.0,
-                                    top: irc.top + 5.0,
-                                    right: irc.right - 8.0,
-                                    bottom: irc.bottom - 3.0,
-                                },
+                            let cx = irc.right - 16.0;
+                            let cy = (irc.top + irc.bottom) * 0.5;
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx - 4.0, y: cy + 0.5 },
+                                D2D_POINT_2F { x: cx - 1.2, y: cy + 3.5 },
                                 vb,
-                                Default::default(),
-                                Default::default(),
+                                1.6,
+                                None,
+                            );
+                            rt.DrawLine(
+                                D2D_POINT_2F { x: cx - 1.2, y: cy + 3.5 },
+                                D2D_POINT_2F { x: cx + 4.5, y: cy - 3.2 },
+                                vb,
+                                1.6,
+                                None,
                             );
                         }
                     }
