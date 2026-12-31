@@ -335,24 +335,77 @@ struct WindowCompositionAttribData {
     cb_data: usize,
 }
 
+fn desired_autostart_command() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    // When installed via RustyFiles (`.../rustyfiles-addons/usagi-island/<ver>/usagi-island.exe`),
+    // prefer the steady `current` junction if present so updates never break the Run entry.
+    let target = exe
+        .parent()
+        .and_then(|ver_dir| ver_dir.parent())
+        .and_then(|addon_dir| {
+            let steady = addon_dir.join("current").join(exe.file_name()?);
+            if steady.is_file() {
+                Some(steady)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(exe);
+    Some(format!("\"{}\"", target.to_string_lossy()))
+}
+
 fn apply_autostart_registry(enable: bool) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    if enable {
-        if let Ok(exe) = std::env::current_exe() {
-            let val = format!("\"{}\"", exe.to_string_lossy());
-            let _ = Command::new("reg")
-                .args(["add", key, "/v", "UsagiIsland", "/t", "REG_SZ", "/d", &val, "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE,
+    };
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
         }
-    } else {
-        let _ = Command::new("reg")
-            .args(["delete", key, "/v", "UsagiIsland", "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        if enable {
+            if let Some(val) = desired_autostart_command() {
+                let wide: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+                // Read existing value first and only write if missing or stale
+                let mut buf = [0u16; 520];
+                let mut cb = (buf.len() * std::mem::size_of::<u16>()) as u32;
+                let mut vtype = REG_VALUE_TYPE::default();
+                let same = RegQueryValueExW(
+                    hkey,
+                    w!("UsagiIsland"),
+                    None,
+                    Some(&mut vtype),
+                    Some(buf.as_mut_ptr() as *mut u8),
+                    Some(&mut cb),
+                )
+                .is_ok()
+                    && vtype == REG_SZ
+                    && {
+                        let len = (cb as usize / 2).min(buf.len());
+                        let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+                        String::from_utf16_lossy(&buf[..end]).eq_ignore_ascii_case(&val)
+                    };
+                if !same {
+                    let bytes = std::slice::from_raw_parts(
+                        wide.as_ptr() as *const u8,
+                        wide.len() * std::mem::size_of::<u16>(),
+                    );
+                    let _ = RegSetValueExW(hkey, w!("UsagiIsland"), 0, REG_SZ, Some(bytes));
+                }
+            }
+        } else {
+            let _ = RegDeleteValueW(hkey, w!("UsagiIsland"));
+        }
+        let _ = RegCloseKey(hkey);
     }
 }
 
@@ -3321,6 +3374,9 @@ fn main() {
         }
 
         let mut cfg = AppConfig::load();
+        if cfg.autostart {
+            apply_autostart_registry(true);
+        }
         let lk_init = look::now();
         if lk_init.from_host {
             cfg.theme = match lk_init.theme {
